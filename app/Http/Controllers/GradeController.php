@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Docente;
 use App\Models\EvaluationColumn;
 use App\Models\Parallel;
 use App\Models\Qualification;
@@ -15,6 +16,7 @@ use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class GradeController extends Controller
 {
@@ -23,15 +25,23 @@ class GradeController extends Controller
      */
     public function getStudents(Request $request, int $parallelId)
     {
+        $request->validate([
+            'subject_id' => 'required|integer|exists:subjects,id',
+        ]);
+
         try {
             $parallel = Parallel::with('course')->findOrFail($parallelId);
-            $subjectId = $request->input('subject_id');
+            $subjectId = (int) $request->input('subject_id');
+            $this->assertDocenteAssignment($request, $subjectId, $parallelId);
 
             $studentIds = StudentParallel::where('parallel_id', $parallelId)
                 ->where('status', true)
                 ->pluck('student_id');
 
             $students = Student::whereIn('id', $studentIds)
+                ->whereHas('user', function ($query) {
+                    $query->where('status', 1);
+                })
                 ->with('user')
                 ->get();
 
@@ -75,6 +85,7 @@ class GradeController extends Controller
                     'id' => $student->id,
                     'name' => $student->user->name.' '.$student->user->first_lastname,
                     'ci' => $student->user->ci,
+                    'status' => (int) $student->user->status,
                     'grades' => $grades,
                     'theoretical_average' => $theoreticalAvg !== null ? round($theoreticalAvg, 2) : null,
                     'practical_average' => $practicalAvg !== null ? round($practicalAvg, 2) : null,
@@ -98,6 +109,8 @@ class GradeController extends Controller
                     'num_parciales' => $subject->num_parciales,
                 ] : null,
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -119,6 +132,12 @@ class GradeController extends Controller
 
         try {
             DB::beginTransaction();
+
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+            $this->assertStudentInParallel((int) $request->student_id, (int) $request->parallel_id);
+            $this->assertCourseMatchesParallel((int) $request->course_id, (int) $request->parallel_id);
+            $this->assertEvaluationColumn((int) $request->evaluation_column_id, (int) $request->subject_id, (int) $request->parallel_id);
+            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id);
 
             $qualification = Qualification::firstOrCreate(
                 [
@@ -170,6 +189,10 @@ class GradeController extends Controller
                 'practical_average' => $practicalAvg !== null ? round($practicalAvg, 2) : null,
                 'final_grade' => $finalGrade !== null ? round($finalGrade, 2) : null,
             ]);
+        } catch (HttpException $e) {
+            DB::rollBack();
+
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             DB::rollBack();
 
@@ -194,6 +217,10 @@ class GradeController extends Controller
         ]);
 
         try {
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+            $this->assertCourseMatchesParallel((int) $request->course_id, (int) $request->parallel_id);
+            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id);
+
             $column = EvaluationColumn::create([
                 'subject_id' => $request->subject_id,
                 'parallel_id' => $request->parallel_id,
@@ -209,6 +236,8 @@ class GradeController extends Controller
                 'message' => 'Columna creada.',
                 'column' => $column,
             ], 201);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -217,14 +246,19 @@ class GradeController extends Controller
     /**
      * Eliminar columna de evaluación
      */
-    public function deleteColumn($id)
+    public function deleteColumn(Request $request, $id)
     {
         try {
             $column = EvaluationColumn::findOrFail($id);
+            $this->assertDocenteAssignment($request, (int) $column->subject_id, (int) $column->parallel_id);
+            $this->assertNotPublished((int) $column->subject_id, (int) $column->parallel_id);
+
             QualificationDetail::where('evaluation_column_id', $id)->delete();
             $column->delete();
 
             return response()->json(['message' => 'Columna eliminada.']);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -241,38 +275,18 @@ class GradeController extends Controller
         ]);
 
         try {
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+
             Qualification::where('subject_id', $request->subject_id)
                 ->where('parallel_id', $request->parallel_id)
                 ->update(['published' => true]);
 
-            // Verificar si todas las materias del paralelo están publicadas
-            // y ejecutar avance automático
-            $parallel = Parallel::with('course')->find($request->parallel_id);
-            $autoAdvanceResult = null;
-
-            if ($parallel) {
-                $career = $parallel->course->career;
-                $careerSubjectIds = Subject::where('career_id', $career->id)->pluck('id');
-
-                $totalSubjects = $careerSubjectIds->count();
-                $publishedCount = Qualification::where('parallel_id', $request->parallel_id)
-                    ->whereIn('subject_id', $careerSubjectIds)
-                    ->where('published', true)
-                    ->distinct('subject_id')
-                    ->count('subject_id');
-
-                // Si todas las materias están publicadas, ejecutar avance automático
-                if ($publishedCount >= $totalSubjects && $totalSubjects > 0) {
-                    $studentController = new StudentController;
-                    $autoAdvanceResult = $studentController->processAutoAdvance($parallel);
-                }
-            }
-
             return response()->json([
                 'message' => 'Notas publicadas correctamente.',
                 'published' => true,
-                'auto_advance' => $autoAdvanceResult,
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -289,6 +303,8 @@ class GradeController extends Controller
         ]);
 
         try {
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+
             Qualification::where('subject_id', $request->subject_id)
                 ->where('parallel_id', $request->parallel_id)
                 ->update(['published' => false]);
@@ -297,6 +313,8 @@ class GradeController extends Controller
                 'message' => 'Notas despublicadas correctamente.',
                 'published' => false,
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -317,6 +335,9 @@ class GradeController extends Controller
 
         try {
             $column = EvaluationColumn::findOrFail($id);
+            $this->assertDocenteAssignment($request, (int) $column->subject_id, (int) $column->parallel_id);
+            $this->assertNotPublished((int) $column->subject_id, (int) $column->parallel_id);
+
             $data = [
                 'name' => $request->name,
                 'weight' => $request->weight,
@@ -336,6 +357,8 @@ class GradeController extends Controller
                 'message' => 'Columna actualizada.',
                 'column' => $column,
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -355,6 +378,11 @@ class GradeController extends Controller
         ]);
 
         try {
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+            $this->assertStudentInParallel((int) $request->student_id, (int) $request->parallel_id);
+            $this->assertCourseMatchesParallel((int) $request->course_id, (int) $request->parallel_id);
+            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id);
+
             $qualification = Qualification::where('student_id', $request->student_id)
                 ->where('subject_id', $request->subject_id)
                 ->where('course_id', $request->course_id)
@@ -373,6 +401,8 @@ class GradeController extends Controller
                 'message' => 'Nota de recuperación guardada.',
                 'recovery_grade' => $request->recovery_grade,
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -392,6 +422,9 @@ class GradeController extends Controller
         ]);
 
         try {
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id);
+
             $subject = Subject::findOrFail($request->subject_id);
             $subject->update([
                 'theory_weight' => $request->theory_weight,
@@ -407,6 +440,8 @@ class GradeController extends Controller
                     'num_parciales' => $subject->num_parciales,
                 ],
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -423,6 +458,8 @@ class GradeController extends Controller
         ]);
 
         try {
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+
             $parallel = Parallel::with('course.career')->findOrFail($request->parallel_id);
             $subject = Subject::findOrFail($request->subject_id);
 
@@ -566,6 +603,8 @@ class GradeController extends Controller
                     'promedio_general' => round($promedioGeneral, 2),
                 ],
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -741,6 +780,8 @@ class GradeController extends Controller
         ]);
 
         try {
+            $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
+
             $service = new ParcialReportExportService;
             $path = $service->generate((int) $request->subject_id, (int) $request->parallel_id);
 
@@ -757,8 +798,90 @@ class GradeController extends Controller
                 'Pragma' => 'no-cache',
                 'Expires' => '0',
             ])->deleteFileAfterSend(true);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
+        }
+    }
+
+    private function getAuthenticatedDocente(Request $request): Docente
+    {
+        $docente = Docente::where('user_id', $request->user()->id)->first();
+
+        if (!$docente) {
+            throw new HttpException(403, 'Tu usuario no tiene perfil de docente activo.');
+        }
+
+        return $docente;
+    }
+
+    private function assertDocenteAssignment(Request $request, int $subjectId, int $parallelId): void
+    {
+        if ($request->user()->roles->contains('id', 1)) {
+            return;
+        }
+
+        $docente = $this->getAuthenticatedDocente($request);
+
+        $assigned = DB::table('docente_subject')
+            ->where('docente_id', $docente->id)
+            ->where('subject_id', $subjectId)
+            ->where('parallel_id', $parallelId)
+            ->where('status', true)
+            ->exists();
+
+        if (!$assigned) {
+            throw new HttpException(403, 'No tienes una asignación activa para esta materia y paralelo.');
+        }
+    }
+
+    private function assertStudentInParallel(int $studentId, int $parallelId): void
+    {
+        $assigned = StudentParallel::where('student_id', $studentId)
+            ->where('parallel_id', $parallelId)
+            ->where('status', true)
+            ->exists();
+
+        if (!$assigned) {
+            throw new HttpException(403, 'El estudiante no pertenece al paralelo seleccionado.');
+        }
+    }
+
+    private function assertEvaluationColumn(int $columnId, int $subjectId, int $parallelId): EvaluationColumn
+    {
+        $column = EvaluationColumn::where('id', $columnId)
+            ->where('subject_id', $subjectId)
+            ->where('parallel_id', $parallelId)
+            ->first();
+
+        if (!$column) {
+            throw new HttpException(422, 'La columna no pertenece a la materia y paralelo seleccionados.');
+        }
+
+        return $column;
+    }
+
+    private function assertCourseMatchesParallel(int $courseId, int $parallelId): void
+    {
+        $matches = Parallel::where('id', $parallelId)
+            ->where('course_id', $courseId)
+            ->exists();
+
+        if (!$matches) {
+            throw new HttpException(422, 'El curso no corresponde al paralelo seleccionado.');
+        }
+    }
+
+    private function assertNotPublished(int $subjectId, int $parallelId): void
+    {
+        $published = Qualification::where('subject_id', $subjectId)
+            ->where('parallel_id', $parallelId)
+            ->where('published', true)
+            ->exists();
+
+        if ($published) {
+            throw new HttpException(409, 'Las notas están publicadas. Despublícalas antes de modificarlas.');
         }
     }
 

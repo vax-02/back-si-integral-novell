@@ -9,8 +9,10 @@ use App\Models\Student;
 use App\Models\StudentParallel;
 use Illuminate\Http\Request;
 use Exception;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Ramsey\Uuid\Type\Integer;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class MaterialController extends Controller
 {
@@ -142,6 +144,8 @@ class MaterialController extends Controller
                 }
             }
 
+            $this->assertDocenteSelections($docente, $selections);
+
             $file = $request->file('file');
             $fileName = time() . '_' . $file->getClientOriginalName();
             $filePath = $file->storeAs('materials/' . $docente->id, $fileName, 'public');
@@ -174,6 +178,8 @@ class MaterialController extends Controller
                 'message'   => 'Material subido correctamente.',
                 'materials' => $materials,
             ], 201);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -217,8 +223,17 @@ class MaterialController extends Controller
                 return response()->json(['error' => 'Selecciona al menos una materia.'], 422);
             }
 
+            $selections = array_map(fn ($subjectId) => [
+                'subject_id' => $subjectId,
+                'all_parallels' => $allParallels,
+                'parallel_ids' => $parallelIds,
+            ], $subjectIds);
+            $this->assertDocenteSelections($docente, $selections);
+
             // Grupo: materiales que comparten el mismo archivo físico (misma subida)
-            $group = Material::where('file_path', $material->file_path)->get();
+            $group = Material::where('file_path', $material->file_path)
+                ->where('docente_id', $docente->id)
+                ->get();
 
             // 1) Crear materiales para las materias recién seleccionadas
             $newMaterials = [];
@@ -268,7 +283,9 @@ class MaterialController extends Controller
             }
 
             // Eliminar archivo físico si el grupo quedó vacío
-            if (Material::where('file_path', $material->file_path)->count() === 0) {
+            if (Material::where('file_path', $material->file_path)
+                ->where('docente_id', $docente->id)
+                ->count() === 0) {
                 Storage::disk('public')->delete($material->file_path);
             }
 
@@ -276,6 +293,8 @@ class MaterialController extends Controller
                 'message'   => 'Visibilidad actualizada correctamente.',
                 'materials' => array_merge($updatedMaterials, $newMaterials),
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -372,11 +391,10 @@ class MaterialController extends Controller
     /**
      * Eliminar un material
      */
-    public function destroy($id)
+    public function destroy(Request $request, $id)
     {
         try {
-            $user = request()->user();
-            $docente = Docente::where('user_id', $user->id)->first();
+            $docente = $this->getAuthenticatedDocente($request);
 
             $material = Material::where('id', $id)
                 ->where('docente_id', $docente->id)
@@ -399,6 +417,8 @@ class MaterialController extends Controller
             return response()->json([
                 'message' => 'Material eliminado correctamente.',
             ]);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -407,21 +427,95 @@ class MaterialController extends Controller
     /**
      * Descargar un material
      */
-    public function download(Material $material)
+    public function download(Request $request, Material $material)
     {
         try {
-
-            $material = Material::findOrFail($material->id);
+            $this->assertCanDownload($request, $material);
 
             if (!Storage::disk('public')->exists($material->file_path)) {
                 return response()->json(['error' => 'Archivo no encontrado'], 404);
             }
 
-     //       return Storage::disk('public')->download($material->file_path, $material->file_name);
-            return response()->download(storage_path('app/public/' . $material->file_path),$material->file_name);
-
+            return Storage::disk('public')->download($material->file_path, $material->file_name);
+        } catch (HttpException $e) {
+            return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
+    }
+
+    private function getAuthenticatedDocente(Request $request): Docente
+    {
+        $docente = Docente::where('user_id', $request->user()->id)->first();
+
+        if (!$docente) {
+            throw new HttpException(403, 'Tu usuario no tiene perfil de docente activo.');
+        }
+
+        return $docente;
+    }
+
+    private function assertDocenteSelections(Docente $docente, $selections): void
+    {
+        foreach ($selections as $selection) {
+            $subjectId = (int) $selection['subject_id'];
+            $parallelIds = array_values(array_unique(array_map('intval', $selection['parallel_ids'] ?? [])));
+            $assignmentQuery = DB::table('docente_subject')
+                ->where('docente_id', $docente->id)
+                ->where('subject_id', $subjectId)
+                ->where('status', true);
+
+            if (!empty($parallelIds)) {
+                $assignedCount = (clone $assignmentQuery)
+                    ->whereIn('parallel_id', $parallelIds)
+                    ->distinct()
+                    ->count('parallel_id');
+
+                if ($assignedCount !== count($parallelIds)) {
+                    throw new HttpException(403, 'No tienes una asignación activa para todos los paralelos seleccionados.');
+                }
+
+                continue;
+            }
+
+            if (!($selection['all_parallels'] ?? false)) {
+                throw new HttpException(422, 'Selecciona al menos un paralelo para la materia '.$subjectId.'.');
+            }
+
+            if (!$assignmentQuery->exists()) {
+                throw new HttpException(403, 'No tienes una asignación activa para la materia '.$subjectId.'.');
+            }
+        }
+    }
+
+    private function assertCanDownload(Request $request, Material $material): void
+    {
+        $user = $request->user();
+
+        if ($user->roles->contains('id', 1) || $user->roles->contains('id', 2)) {
+            return;
+        }
+
+        $docente = Docente::where('user_id', $user->id)->first();
+
+        if ($docente && (int) $material->docente_id === $docente->id) {
+            return;
+        }
+
+        $student = Student::where('user_id', $user->id)->first();
+
+        if ($student) {
+            $studentParallelIds = StudentParallel::where('student_id', $student->id)
+                ->where('status', true)
+                ->pluck('parallel_id');
+
+            if ($material->all_parallels || $material->parallels()
+                ->whereIn('parallel_id', $studentParallelIds)
+                ->exists()) {
+                return;
+            }
+        }
+
+        throw new HttpException(403, 'No tienes permiso para descargar este material.');
     }
 }
