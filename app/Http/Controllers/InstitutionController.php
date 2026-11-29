@@ -20,12 +20,14 @@ class InstitutionController extends Controller
                 'address' => $i->address ?? '',
                 'cellphone' => $i->cellphone ?? '',
                 'email' => $i->email ?? '',
+                'rm' => $i->rm ?? '',
             ]);
         } catch (Exception $e) {
             return response()->json([
                 'address' => '',
                 'cellphone' => '',
                 'email' => '',
+                'rm' => '',
             ]);
         }
     }
@@ -44,6 +46,7 @@ class InstitutionController extends Controller
                 'address' => 'required|string|max:255',
                 'cellphone' => 'required|string|digits:8',
                 'email' => 'required|email|max:50',
+                'rm' => 'nullable|string|max:20',
             ]);
 
             $institution->update($validated);

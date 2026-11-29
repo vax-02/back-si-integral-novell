@@ -11,5 +11,6 @@ class Institution extends Model
         'address',
         'cellphone',
         'email',
+        'rm',
     ];
 }

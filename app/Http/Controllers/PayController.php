@@ -160,7 +160,7 @@ class PayController extends Controller
             $pay->load(['concept.career', 'workshopConcept.edition.workshop', 'student.user', 'casher']);
             $institution = Institution::first();
             $numeroLetras = NumberToString::convertir($pay->amount - $pay->discount);
-            $pdf = Pdf::loadView('receipt', compact('pay', 'numeroLetras'));
+            $pdf = Pdf::loadView('receipt', compact('pay', 'numeroLetras', 'institution'));
             $pdf->setPaper('letter', 'portrait');
 
             return $pdf->stream('recibo_pago_' . $pay->id . '.pdf');

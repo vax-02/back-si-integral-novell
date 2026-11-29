@@ -17,7 +17,8 @@ class InstitutionSeeder extends Seeder
         Institution::firstOrCreate([
             'address' => 'Calle A entre B',
             'cellphone' => '72345287',
-            'email' => 'novel@gmail.com'
+            'email' => 'novel@gmail.com',
+            'rm' => '0000018',
         ]);
     }
 }

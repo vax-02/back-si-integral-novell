@@ -46,7 +46,7 @@
 
                         <td style="width:65%; vertical-align:top; text-align:right;">
                             <small style="font-size:6px; text-transform:uppercase; line-height:1.5;">
-                                R.M. No. 0000018 - 02804-65602 PADRON NAL. No. 26/0003<br>
+                                R.M. No. {{ $institution->rm ?? '0000018' }} - 02804-65602 PADRON NAL. No. 26/0003<br>
                                 AFILIADO A "ANDINACEP" "FAPELIA"<br>
                                 MIEMBRO DE LA "CORPORACION EDUCATIVA BOLIVIANA"<br>
                                 Calle La Paz Nº 524 entre esq. Paje Tupiza<br>
@@ -159,7 +159,7 @@
 
                         <td style="width:65%; vertical-align:top; text-align:right;">
                             <small style="font-size:6px; text-transform:uppercase; line-height:1.5;">
-                                R.M. No. 0000018 - 02804-65602 PADRON NAL. No. 26/0003<br>
+                                R.M. No. {{ $institution->rm ?? '0000018' }} - 02804-65602 PADRON NAL. No. 26/0003<br>
                                 AFILIADO A "ANDINACEP" "FAPELIA"<br>
                                 MIEMBRO DE LA "CORPORACION EDUCATIVA BOLIVIANA"<br>
                                 Calle La Paz Nº 524 entre esq. Paje Tupiza<br>
