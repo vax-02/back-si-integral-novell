@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use Exception;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Ramsey\Uuid\Type\Integer;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -77,7 +78,7 @@ class MaterialController extends Controller
      */
     public function store(Request $request)
     {
-        $request->validate([
+        $rules = [
             'subject_id'    => 'nullable|integer|exists:subjects,id',
             'subject_ids'   => 'nullable|array',
             'subject_ids.*' => 'integer|exists:subjects,id',
@@ -88,11 +89,19 @@ class MaterialController extends Controller
             'subjects.*.parallel_ids.*' => 'integer|exists:parallels,id',
             'title'         => 'required|string|max:255',
             'description'   => 'nullable|string|max:1000',
-            'file'          => 'required|file|mimes:jpg,jpeg,png,pdf,doc,docx,xls,xlsx,ppt,pptx|max:20480',
             'all_parallels' => 'nullable|in:0,1,true,false,on,off',
             'parallel_ids'  => 'nullable|array',
             'parallel_ids.*' => 'integer|exists:parallels,id',
-        ]);
+        ];
+
+        // Modo archivo: se exige el archivo. Modo enlace: se exige la URL/texto.
+        if ($request->hasFile('file')) {
+            $rules['file'] = 'required|file|mimes:jpg,jpeg,png,pdf,doc,docx,xls,xlsx,ppt,pptx|max:20480';
+        } else {
+            $rules['link'] = 'required|string|max:1000';
+        }
+
+        $request->validate($rules);
 
         try {
             $user = $request->user();
@@ -146,22 +155,39 @@ class MaterialController extends Controller
 
             $this->assertDocenteSelections($docente, $selections);
 
-            $file = $request->file('file');
-            $fileName = time() . '_' . $file->getClientOriginalName();
-            $filePath = $file->storeAs('materials/' . $docente->id, $fileName, 'public');
+            if (!$request->hasFile('file')) {
+                // Modo enlace: no se escribe en Storage. Se reutilizan columnas existentes.
+                $linkText = trim((string) ($request->input('link') ?: $request->input('description')));
+                $url = $this->extractUrl($linkText);
+
+                if (!$url) {
+                    return response()->json(['error' => 'Ingresa una URL válida (http o https).'], 422);
+                }
+
+                $filePath    = 'link:' . Str::uuid()->toString();
+                $fileType    = 'link';
+                $fileName    = $this->linkLabel($url);
+                $description = $linkText;
+            } else {
+                $file = $request->file('file');
+                $fileName = time() . '_' . $file->getClientOriginalName();
+                $filePath = $file->storeAs('materials/' . $docente->id, $fileName, 'public');
+                $fileType = substr($file->getClientMimeType(), 0, 191);
+                $description = $request->description;
+            }
 
             $materials = [];
 
-            // Crear un material por materia seleccionada (comparten el mismo archivo físico)
+            // Crear un material por materia seleccionada (comparten el mismo archivo/enlace)
             foreach ($selections as $sel) {
                 $material = Material::create([
                     'docente_id'    => $docente->id,
                     'subject_id'    => $sel['subject_id'],
                     'title'         => $request->title,
-                    'description'   => $request->description,
+                    'description'   => $description,
                     'file_path'     => $filePath,
-                    'file_name'     => $file->getClientOriginalName(),
-                    'file_type'     => substr($file->getClientMimeType(), 0, 191),
+                    'file_name'     => $fileName,
+                    'file_type'     => $fileType,
                     'all_parallels' => $sel['all_parallels'],
                 ]);
 
@@ -282,10 +308,11 @@ class MaterialController extends Controller
                 $updatedMaterials[] = $m;
             }
 
-            // Eliminar archivo físico si el grupo quedó vacío
-            if (Material::where('file_path', $material->file_path)
-                ->where('docente_id', $docente->id)
-                ->count() === 0) {
+            // Eliminar archivo físico si el grupo quedó vacío (los enlaces no tienen archivo)
+            if (!$this->isLinkMaterial($material->file_path)
+                && Material::where('file_path', $material->file_path)
+                    ->where('docente_id', $docente->id)
+                    ->count() === 0) {
                 Storage::disk('public')->delete($material->file_path);
             }
 
@@ -411,8 +438,10 @@ class MaterialController extends Controller
                 $m->delete();
             }
 
-            // Eliminar archivo físico
-            Storage::disk('public')->delete($material->file_path);
+            // Eliminar archivo físico solo si no es un enlace
+            if (!$this->isLinkMaterial($material->file_path)) {
+                Storage::disk('public')->delete($material->file_path);
+            }
 
             return response()->json([
                 'message' => 'Material eliminado correctamente.',
@@ -432,6 +461,20 @@ class MaterialController extends Controller
         try {
             $this->assertCanDownload($request, $material);
 
+            if ($this->isLinkMaterial($material->file_path)) {
+                $url = $this->extractUrl((string) $material->description);
+
+                if (!$url) {
+                    return response()->json(['error' => 'Enlace no disponible'], 404);
+                }
+
+                // El cliente abre la URL; el servidor nunca la descarga (evita SSRF).
+                return response()->json([
+                    'type' => 'link',
+                    'url'  => $url,
+                ])->header('Cache-Control', 'no-store');
+            }
+
             if (!Storage::disk('public')->exists($material->file_path)) {
                 return response()->json(['error' => 'Archivo no encontrado'], 404);
             }
@@ -442,6 +485,43 @@ class MaterialController extends Controller
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
+    }
+
+    /** Los enlaces se marcan con un prefijo que nunca genera el almacenamiento físico. */
+    private function isLinkMaterial($filePath): bool
+    {
+        return str_starts_with((string) $filePath, 'link:');
+    }
+
+    /** Extrae la primera URL http/https válida de un texto. */
+    private function extractUrl(string $text): ?string
+    {
+        if (!preg_match('/https?:\/\/[^\s<>"\']+/iu', $text, $matches)) {
+            return null;
+        }
+
+        $url = rtrim($matches[0], '.,;:!?]}');
+
+        // Quitar paréntesis finales solo si sobran (ej. "(ver https://ejemplo.com/a)").
+        while (str_ends_with($url, ')') && substr_count($url, ')') > substr_count($url, '(')) {
+            $url = substr($url, 0, -1);
+        }
+
+        if (!filter_var($url, FILTER_VALIDATE_URL)) {
+            return null;
+        }
+
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+        return in_array($scheme, ['http', 'https'], true) ? $url : null;
+    }
+
+    /** Etiqueta visible para el enlace (dominio del sitio). */
+    private function linkLabel(string $url): string
+    {
+        $host = parse_url($url, PHP_URL_HOST);
+
+        return $host ? mb_substr((string) $host, 0, 255) : 'Enlace externo';
     }
 
     private function getAuthenticatedDocente(Request $request): Docente
