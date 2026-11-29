@@ -532,17 +532,20 @@ class StudentController extends Controller
                 ->where('career_id', $career->id)
                 ->firstOrFail();
 
-            $studentCareer->update(['status' => 'Suspendido']);
+            DB::transaction(function () use ($studentCareer, $student, $career) {
+                $studentCareer->update(['status' => 'Suspendido']);
 
-            // Desactivar los paralelos activos del estudiante en esa carrera para liberar cupo
-            StudentParallel::where('student_id', $student->id)
-                ->whereHas('parallel.course', function ($query) use ($career) {
-                    $query->where('career_id', $career->id);
-                })
-                ->where('status', true)
-                ->update([
-                    'status' => false
-                ]);
+                // Desactivar los paralelos activos del estudiante en esa carrera para liberar cupo.
+                // La fila se conserva para poder reactivarla al readmitir.
+                StudentParallel::where('student_id', $student->id)
+                    ->whereHas('parallel.course', function ($query) use ($career) {
+                        $query->where('career_id', $career->id);
+                    })
+                    ->where('status', true)
+                    ->update([
+                        'status' => false
+                    ]);
+            });
 
             return response()->json([
                 'message' => 'Baja procesada correctamente.'
@@ -558,13 +561,59 @@ class StudentController extends Controller
     {
         try {
             $studentCareer = StudentCareer::where('student_id', $student->id)
-                ->where('career_id', $career)
+                ->where('career_id', (int) $career)
                 ->firstOrFail();
 
-            $studentCareer->update(['status' => 'Activo']);
+            if (!in_array($studentCareer->status, ['Suspendido', 'Retirado'], true)) {
+                return response()->json([
+                    'error' => 'La carrera no está dada de baja.'
+                ], 422);
+            }
+
+            // Se conservó la fila al dar de baja: se recupera el último paralelo de esa carrera.
+            $studentParallel = StudentParallel::where('student_id', $student->id)
+                ->whereHas('parallel.course', function ($query) use ($studentCareer) {
+                    $query->where('career_id', $studentCareer->career_id);
+                })
+                ->where('status', false)
+                ->with('parallel')
+                ->orderByDesc('id')
+                ->first();
+
+            if (!$studentParallel || !$studentParallel->parallel) {
+                return response()->json([
+                    'error' => 'No hay un paralelo previo para reactivar.'
+                ], 422);
+            }
+
+            $parallel = $studentParallel->parallel;
+
+            if (!$parallel->status) {
+                return response()->json([
+                    'error' => 'El paralelo previo está inhabilitado.'
+                ], 422);
+            }
+
+            if ($parallel->limit !== null) {
+                $activeCount = StudentParallel::where('parallel_id', $parallel->id)
+                    ->where('status', true)
+                    ->count();
+
+                if ($activeCount >= (int) $parallel->limit) {
+                    return response()->json([
+                        'error' => 'El paralelo no tiene cupo disponible.'
+                    ], 422);
+                }
+            }
+
+            DB::transaction(function () use ($studentCareer, $studentParallel) {
+                $studentCareer->update(['status' => 'Activo']);
+                $studentParallel->update(['status' => true]);
+            });
 
             return response()->json([
-                'message' => 'Readmisión procesada correctamente.'
+                'message' => 'Readmisión procesada correctamente.',
+                'parallel_id' => $parallel->id,
             ]);
         } catch (Exception $e) {
             return response()->json([
@@ -1665,12 +1714,22 @@ class StudentController extends Controller
                 // Tiene nota pero reprobó → cambiar a 'Reprobado' y crear nuevo registro para reinscripción
                 if ($commit) {
                     $ss->update(['status' => 'Reprobado']);
-                    $newRecord = StudentSubject::create([
-                        'student_id' => $student->id,
-                        'subject_id' => $subject->id,
-                        'status' => 'Registrado',
-                    ]);
-                    $this->processedSubjectIds[] = $newRecord->id;
+
+                    // Solo se crea un registro nuevo si aún no existe una inscripción vigente.
+                    // $ss ya quedó como 'Reprobado', así que no se cuenta a sí mismo.
+                    $alreadyRegistered = StudentSubject::where('student_id', $student->id)
+                        ->where('subject_id', $subject->id)
+                        ->where('status', 'Registrado')
+                        ->exists();
+
+                    if (!$alreadyRegistered) {
+                        $newRecord = StudentSubject::create([
+                            'student_id' => $student->id,
+                            'subject_id' => $subject->id,
+                            'status' => 'Registrado',
+                        ]);
+                        $this->processedSubjectIds[] = $newRecord->id;
+                    }
                 }
                 $repeated[] = [
                     'id' => $subject->id,

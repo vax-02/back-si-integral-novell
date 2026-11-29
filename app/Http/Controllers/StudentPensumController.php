@@ -47,6 +47,8 @@ class StudentPensumController extends Controller
                 $career = $sc->career;
                 if (!$career) continue;
 
+                $careerStatus = $sc->status;
+
                 $subjects = Subject::where('career_id', $career->id)
                     ->with('prerequisite')
                     ->orderBy('level')
@@ -71,11 +73,11 @@ class StudentPensumController extends Controller
                 }
 
                 // Agrupar materias por nivel
-                $grouped = $subjects->groupBy('level')->map(function ($items, $level) use ($student, $levelLabels, $finalGrades) {
+                $grouped = $subjects->groupBy('level')->map(function ($items, $level) use ($student, $levelLabels, $finalGrades, $careerStatus) {
                     return [
                         'level' => (int) $level,
                         'label' => $levelLabels[(int) $level] ?? 'Nivel ' . $level,
-                        'subjects' => $items->map(function ($subject) use ($student, $finalGrades) {
+                        'subjects' => $items->map(function ($subject) use ($student, $finalGrades, $careerStatus) {
                             // Obtener estado desde student_subjects
                             $studentSubject = StudentSubject::where('student_id', $student->id)
                                 ->where('subject_id', $subject->id)
@@ -85,7 +87,10 @@ class StudentPensumController extends Controller
                                 'sigla' => $subject->sigla,
                                 'name' => $subject->name,
                                 'prerequisite_sigla' => $subject->prerequisite?->sigla,
-                                'status' => $studentSubject?->status ?? 'Sin asignar',
+                                // Si la carrera está dada de baja, las materias se muestran como historial.
+                                'status' => $careerStatus === 'Activo'
+                                    ? ($studentSubject?->status ?? 'Sin asignar')
+                                    : 'Suspendido',
                                 'final_grade' => $finalGrades->get($subject->id),
                             ];
                         }),
@@ -96,6 +101,7 @@ class StudentPensumController extends Controller
                     'id' => $career->id,
                     'name' => $career->name,
                     'matricula' => $sc->matricula,
+                    'career_status' => $careerStatus,
                     'duration' => $duration,
                     'type' => $type,
                     'total_subjects' => $subjectsCount,

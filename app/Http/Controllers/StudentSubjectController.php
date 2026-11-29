@@ -70,6 +70,7 @@ class StudentSubjectController extends Controller
                 $careersData[] = [
                     'id' => $career->id,
                     'name' => $career->name,
+                    'career_status' => $sc->status,
                     'type' => $type,
                     'duration' => $duration,
                     'levels' => $levels,
