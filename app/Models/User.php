@@ -31,6 +31,8 @@ class User extends Authenticatable
         'second_lastname',
         'cellphone',
         'status',
+        'biometric_pin',
+        'tolerance_minutes',
     ];
 
     /**
@@ -73,5 +75,15 @@ class User extends Authenticatable
     public function docente()
     {
         return $this->hasOne(Docente::class);
+    }
+
+    public function schedules()
+    {
+        return $this->hasMany(DocenteSchedule::class);
+    }
+
+    public function attendanceRecords()
+    {
+        return $this->hasMany(AttendanceRecord::class);
     }
 }

@@ -128,13 +128,20 @@ Route::middleware(['auth:sanctum', 'active.user', 'role:1'])->group(function () 
     Route::post('docentes/{docente}/subjects', [DocenteController::class, 'assignSubject']);
     Route::delete('docentes/{docente}/subjects/{subject}', [DocenteController::class, 'removeSubject']);
 
-    // Asistencia / biometría
+    // Asistencia / biometría (personal: docentes y secretarias)
+    Route::get('attendance/personal', [AttendanceController::class, 'personal']);
+    Route::put('attendance/personal/{user}/config', [AttendanceController::class, 'updatePersonalConfig']);
+    Route::get('attendance/personal/{user}/schedules', [AttendanceController::class, 'getPersonalSchedules']);
+    Route::post('attendance/personal/{user}/schedules', [AttendanceController::class, 'storePersonalSchedule']);
+    Route::delete('attendance/personal/schedules/{schedule}', [AttendanceController::class, 'destroyPersonalSchedule']);
+    Route::post('attendance/import', [AttendanceController::class, 'importAttendance']);
+    Route::get('attendance/validate', [AttendanceController::class, 'validateAttendance']);
+
+    // Compatibilidad docente
     Route::put('docentes/{docente}/attendance-config', [AttendanceController::class, 'updateConfig']);
     Route::get('docentes/{docente}/schedules', [AttendanceController::class, 'getSchedules']);
     Route::post('docentes/{docente}/schedules', [AttendanceController::class, 'storeSchedule']);
     Route::delete('docente-schedules/{schedule}', [AttendanceController::class, 'destroySchedule']);
-    Route::post('attendance/import', [AttendanceController::class, 'importAttendance']);
-    Route::get('attendance/validate', [AttendanceController::class, 'validateAttendance']);
     Route::get('subjects', [SubjectController::class, 'index']);
     Route::get('subjects/{subject}/detail', [SubjectController::class, 'detail']);
     Route::get('subjects/{subject}/history', [SubjectController::class, 'history']);

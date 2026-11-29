@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AttendanceRecord;
 use App\Models\Docente;
 use App\Models\DocenteSchedule;
+use App\Models\User;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Http\Request;
@@ -40,58 +41,137 @@ class AttendanceController extends Controller
         return self::$DAY_MAP[$day] ?? $day;
     }
 
-    // ─────────────────────────────────────────────────────────────
-    //  CONFIG (PIN + TOLERANCIA)  PUT /api/docentes/{docente}/attendance-config
-    // ─────────────────────────────────────────────────────────────
-    public function updateConfig(Request $request, Docente $docente)
+    private function personalRoles(): array
     {
-        $request->validate([
-            'pin'     => ['nullable', 'string', 'max:20', 'unique:docentes,biometric_pin,' . $docente->id],
-            'minutes' => ['required', 'integer', 'min:0', 'max:60'],
-        ]);
+        // Docente y Secretaria
+        return [2, 3];
+    }
 
-        $docente->update([
-            'biometric_pin'     => $request->filled('pin') ? $request->pin : null,
-            'tolerance_minutes' => $request->minutes,
-        ]);
+    private function roleLabel(User $user): string
+    {
+        $ids = $user->roles?->pluck('id')->all() ?? [];
+        if (in_array(3, $ids)) return 'Docente';
+        if (in_array(2, $ids)) return 'Secretaria';
+        if (in_array(1, $ids)) return 'Administrador';
+        return 'Personal';
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    //  PERSONAL  GET /api/attendance/personal
+    // ─────────────────────────────────────────────────────────────
+    public function personal(Request $request)
+    {
+        $perPage = $request->input('per_page', 10);
+        $search  = $request->input('search');
+
+        $query = User::with(['roles', 'docente.degree', 'schedules'])
+            ->whereHas('roles', fn($q) => $q->whereIn('roles.id', $this->personalRoles()));
+
+        if ($search) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%$search%")
+                  ->orWhere('first_lastname', 'like', "%$search%")
+                  ->orWhere('second_lastname', 'like', "%$search%")
+                  ->orWhere('ci', 'like', "%$search%")
+                  ->orWhere('email', 'like', "%$search%");
+            });
+        }
+
+        $query->orderBy('first_lastname')->orderBy('second_lastname')->orderBy('name');
+        $paginator = $query->paginate($perPage);
+
+        $paginator->getCollection()->transform(function ($user) {
+            $role = $this->roleLabel($user);
+            $degree = $user->docente?->degree?->abbreviation;
+            return [
+                'id' => $user->id,
+                'docente_id' => $user->docente?->id,
+                'name' => $user->name,
+                'first_lastname' => $user->first_lastname,
+                'second_lastname' => $user->second_lastname,
+                'ci' => $user->ci,
+                'email' => $user->email,
+                'status' => $user->status,
+                'role' => $role,
+                'degree' => $degree,
+                'biometric_pin' => $user->biometric_pin,
+                'tolerance_minutes' => $user->tolerance_minutes,
+                'schedules' => $user->schedules,
+            ];
+        });
+
+        $total = User::whereHas('roles', fn($q) => $q->whereIn('roles.id', $this->personalRoles()))->count();
+        $activos = User::where('status', 1)->whereHas('roles', fn($q) => $q->whereIn('roles.id', $this->personalRoles()))->count();
 
         return response()->json([
-            'message' => 'Configuración de asistencia guardada.',
-            'docente' => $docente->only(['id', 'biometric_pin', 'tolerance_minutes']),
+            'personal' => $paginator,
+            'total' => $total,
+            'activos' => $activos,
+            'inactivos' => $total - $activos,
         ]);
     }
 
     // ─────────────────────────────────────────────────────────────
-    //  HORARIOS  GET /api/docentes/{docente}/schedules
+    //  CONFIG (PIN + TOLERANCIA)  PUT /api/attendance/personal/{user}/config
     // ─────────────────────────────────────────────────────────────
-    public function getSchedules(Docente $docente)
+    public function updatePersonalConfig(Request $request, User $user)
     {
-        $schedules = $docente->schedules()
+        $request->validate([
+            'pin'     => ['nullable', 'string', 'max:20', 'unique:users,biometric_pin,' . $user->id],
+            'minutes' => ['required', 'integer', 'min:0', 'max:60'],
+        ]);
+
+        $user->update([
+            'biometric_pin'     => $request->filled('pin') ? $request->pin : null,
+            'tolerance_minutes' => $request->minutes,
+        ]);
+
+        // keep docente in sync for backward compatibility
+        if ($user->docente) {
+            $user->docente->update([
+                'biometric_pin'     => $user->biometric_pin,
+                'tolerance_minutes' => $user->tolerance_minutes,
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'Configuración de asistencia guardada.',
+            'personal' => $user->only(['id', 'biometric_pin', 'tolerance_minutes']),
+        ]);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    //  HORARIOS  GET /api/attendance/personal/{user}/schedules
+    // ─────────────────────────────────────────────────────────────
+    public function getPersonalSchedules(User $user)
+    {
+        $schedules = DocenteSchedule::where('user_id', $user->id)
             ->orderByRaw("FIELD(day, 'Lunes','Martes','Miercoles','Jueves','Viernes','Sabado','Domingo')")
             ->orderBy('entry_time')
             ->get();
 
         return response()->json([
-            'docente'   => $docente->load('user:id,name,first_lastname,second_lastname')->only(['id', 'user', 'biometric_pin', 'tolerance_minutes']),
+            'personal'  => $user->only(['id', 'name', 'first_lastname', 'second_lastname', 'biometric_pin', 'tolerance_minutes']),
             'schedules' => $schedules,
         ]);
     }
 
     // ─────────────────────────────────────────────────────────────
-    //  HORARIOS  POST /api/docentes/{docente}/schedules
+    //  HORARIOS  POST /api/attendance/personal/{user}/schedules
     // ─────────────────────────────────────────────────────────────
-    public function storeSchedule(Request $request, Docente $docente)
+    public function storePersonalSchedule(Request $request, User $user)
     {
-        // Normalizar acentos: el frontend puede enviar "Miércoles" o "Sábado"
-        $day = $this->normalizeDay($request->day);
+        $day = self::normalizeDay($request->day);
 
+        $request->merge(['day' => $day]);
         $request->validate([
             'day'        => ['required', 'in:' . implode(',', array_values(self::DAYS))],
             'entry_time' => ['required', 'date_format:H:i'],
         ]);
 
         $schedule = DocenteSchedule::create([
-            'docente_id' => $docente->id,
+            'user_id'    => $user->id,
+            'docente_id' => $user->docente?->id,
             'day'        => $day,
             'entry_time' => $request->entry_time,
             'is_active'  => true,
@@ -104,13 +184,49 @@ class AttendanceController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    //  HORARIOS  DELETE /api/docente-schedules/{schedule}
+    //  HORARIOS  DELETE /api/attendance/personal/schedules/{schedule}
     // ─────────────────────────────────────────────────────────────
-    public function destroySchedule(DocenteSchedule $schedule)
+    public function destroyPersonalSchedule(DocenteSchedule $schedule)
     {
         $schedule->delete();
-
         return response()->json(['message' => 'Horario eliminado.']);
+    }
+
+    // ---- Backward compatibility (docente endpoints) ----
+    public function updateConfig(Request $request, Docente $docente)
+    {
+        $user = $docente->user;
+        if (!$user) return response()->json(['message' => 'Docente sin usuario'], 422);
+        return $this->updatePersonalConfig($request, $user);
+    }
+
+    public function getSchedules(Docente $docente)
+    {
+        $user = $docente->user;
+        $schedules = DocenteSchedule::where(function ($q) use ($docente, $user) {
+            $q->where('docente_id', $docente->id);
+            if ($user) $q->orWhere('user_id', $user->id);
+        })
+            ->orderByRaw("FIELD(day, 'Lunes','Martes','Miercoles','Jueves','Viernes','Sabado','Domingo')")
+            ->orderBy('entry_time')
+            ->get();
+
+        return response()->json([
+            'docente'   => $docente->load('user:id,name,first_lastname,second_lastname')->only(['id', 'user', 'biometric_pin', 'tolerance_minutes']),
+            'schedules' => $schedules,
+        ]);
+    }
+
+    public function storeSchedule(Request $request, Docente $docente)
+    {
+        $user = $docente->user;
+        if (!$user) return response()->json(['message' => 'Docente sin usuario'], 422);
+        return $this->storePersonalSchedule($request, $user);
+    }
+
+    public function destroySchedule(DocenteSchedule $schedule)
+    {
+        return $this->destroyPersonalSchedule($schedule);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -171,9 +287,13 @@ class AttendanceController extends Controller
             $docenteMap = Docente::whereIn('biometric_pin', $pins)
                 ->pluck('id', 'biometric_pin')
                 ->toArray();
+            $userMap = User::whereIn('biometric_pin', $pins)
+                ->pluck('id', 'biometric_pin')
+                ->toArray();
 
             foreach ($rows as &$row) {
                 $row['docente_id'] = $docenteMap[$row['biometric_pin']] ?? null;
+                $row['user_id'] = $userMap[$row['biometric_pin']] ?? null;
             }
             unset($row);
 
@@ -209,14 +329,15 @@ class AttendanceController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    //  VALIDAR  GET /api/attendance/validate?from&to&docente_id
+    //  VALIDAR  GET /api/attendance/validate?from&to&personal_id|docente_id
     // ─────────────────────────────────────────────────────────────
     public function validateAttendance(Request $request)
     {
         $request->validate([
-            'from'       => ['required', 'date_format:Y-m-d'],
-            'to'         => ['required', 'date_format:Y-m-d'],
-            'docente_id' => ['nullable', 'integer', 'exists:docentes,id'],
+            'from'        => ['required', 'date_format:Y-m-d'],
+            'to'          => ['required', 'date_format:Y-m-d'],
+            'docente_id'  => ['nullable', 'integer', 'exists:docentes,id'],
+            'personal_id' => ['nullable', 'integer', 'exists:users,id'],
         ]);
 
         $from = Carbon::parse($request->from)->startOfDay();
@@ -225,23 +346,26 @@ class AttendanceController extends Controller
             return response()->json(['error' => 'La fecha inicial no puede ser mayor que la final.'], 422);
         }
 
-        $query = Docente::with('user:id,name,first_lastname,second_lastname,ci')
-            ->with('schedules')
+        $query = User::with(['roles', 'docente.degree', 'schedules'])
+            ->whereHas('roles', fn($q) => $q->whereIn('roles.id', $this->personalRoles()))
             ->whereHas('schedules');
-        if ($request->docente_id) {
-            $query->where('id', $request->docente_id);
+
+        if ($request->personal_id) {
+            $query->where('id', $request->personal_id);
+        } elseif ($request->docente_id) {
+            $query->whereHas('docente', fn($q) => $q->where('id', $request->docente_id));
         }
 
-        $docentes = $query->get();
+        $users = $query->get();
 
-        $results = $docentes->map(function ($docente) use ($from, $to) {
-            $schedules = $docente->schedules;
+        $results = $users->map(function ($user) use ($from, $to) {
+            $schedules = $user->schedules;
             $byDay = $schedules->groupBy('day')
                 ->map(fn($items) => $items->pluck('entry_time')->sort()->values()->all());
 
             if ($byDay->isEmpty()) return null;
 
-            $pin = $docente->biometric_pin;
+            $pin = $user->biometric_pin;
             $records = $pin
                 ? AttendanceRecord::where('biometric_pin', $pin)
                     ->whereBetween('clock_at', [$from, $to])
@@ -269,16 +393,14 @@ class AttendanceController extends Controller
                         ->sortBy('clock_at')
                         ->values();
 
-                    // Matching paso 1: cada ingreso se empareja con el horario más cercano.
-                    // Paso 2: si múltiples ingresos compiten por el mismo horario, se queda el más temprano.
-                    $clockToRef = []; // idx_clock => idx_ref
+                    $clockToRef = [];
                     foreach ($dayRecords as $ci => $r) {
                         $clockTime = strtotime($r->clock_at->format('H:i:s'));
                         $bestRef = null;
                         $bestDiff = PHP_INT_MAX;
                         foreach ($refs as $ri => $reference) {
                             $refTime = strtotime($reference);
-                            $minWindow = $refTime - ($docente->tolerance_minutes * 60);
+                            $minWindow = $refTime - (($user->tolerance_minutes ?? 0) * 60);
                             $maxWindow = $refTime + (6 * 3600);
                             if ($clockTime < $minWindow) continue;
                             if ($clockTime > $maxWindow) continue;
@@ -293,9 +415,8 @@ class AttendanceController extends Controller
                         }
                     }
 
-                    // Paso 2: para cada horario, si hay múltiples ingresos, quedarse con el más temprano
                     $usedClocks = [];
-                    $finalRef = []; // ref_idx => clock_idx (temporal)
+                    $finalRef = [];
                     foreach ($refs as $ri => $reference) {
                         $candidates = [];
                         foreach ($clockToRef as $ci => $assignedRef) {
@@ -310,7 +431,6 @@ class AttendanceController extends Controller
                             $finalRef[$ri] = $earliestCi;
                         }
                     }
-                    // Invertir a formato clock_idx => ref_idx
                     $clockToRef = [];
                     foreach ($finalRef as $ri => $ci) {
                         $clockToRef[$ci] = $ri;
@@ -318,12 +438,11 @@ class AttendanceController extends Controller
 
                     $entries = [];
                     foreach ($refs as $ri => $reference) {
-                        $allowed = Carbon::parse($reference)->addMinutes($docente->tolerance_minutes);
+                        $allowed = Carbon::parse($reference)->addMinutes($user->tolerance_minutes ?? 0);
                         $clock = null;
                         $status = 'falta';
                         $minutesLate = null;
 
-                        // Buscar si algún ingreso fue asignado a este horario
                         foreach ($clockToRef as $ci => $assignedRef) {
                             if ($assignedRef === $ri) {
                                 $clock = $dayRecords[$ci]->clock_at->format('H:i:s');
@@ -352,17 +471,15 @@ class AttendanceController extends Controller
                     $days[] = [
                         'date'      => $dateStr,
                         'day'       => $dayName,
-                        'tolerance' => $docente->tolerance_minutes,
+                        'tolerance' => $user->tolerance_minutes,
                         'entries'   => $entries,
                     ];
                 }
                 $cursor->addDay();
             }
 
-            // Agrupación semanal por rango de fechas (lunes a domingo)
             foreach ($days as $day) {
-                $hasLate = collect($day['entries'])
-                    ->contains(fn($e) => $e['status'] === 'retraso');
+                $hasLate = collect($day['entries'])->contains(fn($e) => $e['status'] === 'retraso');
                 $d = Carbon::parse($day['date']);
                 $start = $d->copy()->startOfWeek();
                 $end = $d->copy()->endOfWeek();
@@ -371,15 +488,11 @@ class AttendanceController extends Controller
                     $weekly[$label] = ['week_label' => $label, 'late_count' => 0, 'total_days' => 0];
                 }
                 $weekly[$label]['total_days']++;
-                if ($hasLate) {
-                    $weekly[$label]['late_count']++;
-                }
+                if ($hasLate) $weekly[$label]['late_count']++;
             }
 
-            // Agrupación mensual
             foreach ($days as $day) {
-                $hasLate = collect($day['entries'])
-                    ->contains(fn($e) => $e['status'] === 'retraso');
+                $hasLate = collect($day['entries'])->contains(fn($e) => $e['status'] === 'retraso');
                 $d = Carbon::parse($day['date']);
                 $label = $d->format('F Y');
                 $key = $d->format('Y-m');
@@ -387,17 +500,21 @@ class AttendanceController extends Controller
                     $monthly[$key] = ['month' => $key, 'month_label' => $label, 'late_count' => 0, 'total_days' => 0];
                 }
                 $monthly[$key]['total_days']++;
-                if ($hasLate) {
-                    $monthly[$key]['late_count']++;
-                }
+                if ($hasLate) $monthly[$key]['late_count']++;
             }
 
+            $name = trim(($user->name ?? '') . ' ' . ($user->first_lastname ?? '') . ' ' . ($user->second_lastname ?? ''));
+            $degree = $user->docente?->degree?->abbreviation;
+            if ($degree) $name = $degree . ' ' . $name;
+
             return [
-                'id'              => $docente->id,
-                'name'            => trim(($docente->user->name ?? '') . ' ' . ($docente->user->first_lastname ?? '') . ' ' . ($docente->user->second_lastname ?? '')),
-                'ci'              => $docente->user->ci ?? '—',
+                'id'              => $user->id,
+                'docente_id'      => $user->docente?->id,
+                'name'            => $name,
+                'role'            => $this->roleLabel($user),
+                'ci'              => $user->ci ?? '—',
                 'biometric_pin'   => $pin ?? null,
-                'tolerance'       => $docente->tolerance_minutes,
+                'tolerance'       => $user->tolerance_minutes,
                 'days'            => $days,
                 'weekly'          => array_values($weekly),
                 'monthly'         => array_values($monthly),
@@ -409,7 +526,7 @@ class AttendanceController extends Controller
             ];
         })->filter()->values();
 
-        return response()->json(['docentes' => $results]);
+        return response()->json(['docentes' => $results, 'personal' => $results]);
     }
 
     // ─────────────────────────────────────────────────────────────
