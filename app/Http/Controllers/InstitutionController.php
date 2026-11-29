@@ -36,17 +36,21 @@ class InstitutionController extends Controller
     public function update(Request $request, Institution $institution)
     {
         try {
+            $request->merge([
+                'cellphone' => $this->normalizeCellphone((string) $request->input('cellphone', '')),
+            ]);
+
             $validated = $request->validate([
                 'address' => 'required|string|max:255',
-                'cellphone' => 'required|string|digits_between:8,10',
-                'email' => 'required|email|max:255',
+                'cellphone' => 'required|string|digits:8',
+                'email' => 'required|email|max:50',
             ]);
 
             $institution->update($validated);
 
             return response()->json([
                 'message' => 'Información actualizada',
-                'institution' => $institution,
+                'institution' => $institution->fresh(),
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
@@ -58,5 +62,20 @@ class InstitutionController extends Controller
                 'message' => 'Error al actualizar la institución',
             ], 500);
         }
+    }
+
+    private function normalizeCellphone(string $cellphone): string
+    {
+        $digits = preg_replace('/\D+/', '', $cellphone) ?? '';
+
+        if (strlen($digits) === 11 && str_starts_with($digits, '591')) {
+            $digits = substr($digits, 3);
+        }
+
+        if (strlen($digits) === 9 && str_starts_with($digits, '0')) {
+            $digits = substr($digits, 1);
+        }
+
+        return $digits;
     }
 }
