@@ -476,6 +476,9 @@ class GradeController extends Controller
                 ->pluck('student_id');
 
             $students = Student::whereIn('id', $studentIds)
+                ->whereHas('user', function ($query) {
+                    $query->where('status', 1);
+                })
                 ->with('user')
                 ->get();
 

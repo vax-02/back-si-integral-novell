@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\EvaluationColumn;
+use App\Models\Institution;
 use App\Models\Parallel;
 use App\Models\Qualification;
 use App\Models\Student;
@@ -423,11 +424,20 @@ class GradeExportService
         }
 
         // Fill header info
+        $institution = Institution::first();
         $sheet->setCellValue('E7', $this->year);
+        $sheet->setCellValue('Q6', $institution->rm ?? '');
         $sheet->setCellValue('U5', mb_strtoupper($this->parallel->turno));
         $sheet->setCellValue('E10', mb_strtoupper($career->name));
         $sheet->setCellValue('E11', $this->getRegimen());
         $sheet->setCellValue('E12', mb_strtoupper($course->name).' - '.$this->parallel->paralelo);
+
+        // Clear footer/signature data (rows 51-54, cols Q-U)
+        foreach (range(51, 54) as $r) {
+            foreach (['Q', 'R', 'S', 'T', 'U'] as $col) {
+                $sheet->setCellValue($col.$r, '');
+            }
+        }
 
         // Fill subject siglas (row 7) and names (row 8)
         $used = 0;

@@ -93,6 +93,9 @@ class ParcialReportExportService
             ->pluck('student_id');
 
         $this->students = Student::whereIn('id', $studentIds)
+            ->whereHas('user', function ($query) {
+                $query->where('status', 1);
+            })
             ->with('user')
             ->get()
             ->sortBy(fn($s) => trim(($s->user->first_lastname ?? '') . ' ' . ($s->user->second_lastname ?? '') . ' ' . ($s->user->name ?? '')))
