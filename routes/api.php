@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AnnouncementController;
 use App\Http\Controllers\AttendanceController;
 use App\Http\Controllers\CareerController;
 use App\Http\Controllers\ConceptController;
@@ -33,6 +34,10 @@ Route::post('login', [UserController::class, 'login']);
 
 // Rutas generales para cualquier usuario autenticado
 Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
+    // Muro de avisos: pueden verlo todos los roles
+    Route::get('announcements', [AnnouncementController::class, 'index']);
+    Route::get('announcements/{announcement}', [AnnouncementController::class, 'show']);
+
     Route::put('users/change-password', [UserController::class, 'updatePassword']);
     Route::put('users/{user}/profile', [UserController::class, 'updateProfile']);
 
@@ -44,6 +49,11 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
 // Se registran ANTES del grupo admin para que ganen al matching contra las rutas
 // salvajes {param} del apiResource (ej. /careers/simple vs /careers/{career}).
 Route::middleware(['auth:sanctum', 'active.user', 'role:1,2'])->group(function () {
+    // Solo Secretaría y Administrador pueden publicar, editar y eliminar avisos
+    Route::post('announcements', [AnnouncementController::class, 'store']);
+    Route::put('announcements/{announcement}', [AnnouncementController::class, 'update']);
+    Route::delete('announcements/{announcement}', [AnnouncementController::class, 'destroy']);
+
     Route::get('careers/simple', [CareerController::class, 'simple']);
     Route::get('students/next-matricula', [StudentController::class, 'previewMatricula']);
     Route::get('parallels/{id}/first-course', [ParallelController::class, 'getFirstCourse']);
