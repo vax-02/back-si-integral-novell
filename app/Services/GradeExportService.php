@@ -170,7 +170,12 @@ class GradeExportService
         $qualifications = Qualification::where('course_id', $course->id)
             ->where('parallel_id', $parallelId)
             ->whereIn('subject_id', $subjectIds)
-            ->whereYear('updated_at', $this->year)
+            ->where(function ($q) {
+                $q->where('gestion', $this->year)
+                  ->orWhere(function ($q2) {
+                      $q2->whereNull('gestion')->whereYear('created_at', $this->year);
+                  });
+            })
             ->with(['details', 'student.user'])
             ->get();
 

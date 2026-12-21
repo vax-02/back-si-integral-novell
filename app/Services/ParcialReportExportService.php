@@ -49,10 +49,13 @@ class ParcialReportExportService
     private $qualifications;
     private Worksheet $sheet;
 
-    public function generate(int $subjectId, int $parallelId): string
+    private int $year;
+
+    public function generate(int $subjectId, int $parallelId, ?int $year = null): string
     {
         $this->subject = Subject::findOrFail($subjectId);
         $this->parallel = Parallel::with('course.career')->findOrFail($parallelId);
+        $this->year = $year ?? (int) date('Y');
         $this->loadData();
 
         $spreadsheet = new Spreadsheet();
@@ -105,6 +108,12 @@ class ParcialReportExportService
         $this->qualifications = Qualification::where('subject_id', $subjectId)
             ->where('course_id', $this->parallel->course_id)
             ->where('parallel_id', $parallelId)
+            ->where(function ($q) {
+                $q->where('gestion', $this->year)
+                  ->orWhere(function ($q2) {
+                      $q2->whereNull('gestion')->whereYear('created_at', $this->year);
+                  });
+            })
             ->with('details')
             ->get()
             ->keyBy('student_id');
@@ -560,6 +569,6 @@ class ParcialReportExportService
 
     private function year(): string
     {
-        return (string) ($this->parallel->year ?? date('Y'));
+        return (string) $this->year;
     }
 }

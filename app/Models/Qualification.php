@@ -15,10 +15,12 @@ class Qualification extends Model
         'final_grade',
         'recovery_grade',
         'published',
+        'gestion',
     ];
 
     protected $casts = [
         'published' => 'boolean',
+        'gestion' => 'integer',
     ];
 
     public function student()

@@ -179,11 +179,13 @@ class StudentController extends Controller
                 ->orderBy('level')
                 ->get();
 
+            $gestion = (int) date('Y');
             foreach ($subjects as $s) {
                 StudentSubject::create([
                     'student_id' => $student->id,
                     'subject_id' => $s->id,
-                    'status' => $s->level == $startLevel ? 'Registrado' : 'Falta'
+                    'status' => $s->level == $startLevel ? 'Registrado' : 'Falta',
+                    'gestion' => $gestion,
                 ]);
             }
 
@@ -287,11 +289,13 @@ class StudentController extends Controller
                 ->orderBy('level')
                 ->get();
 
+            $gestion = (int) date('Y');
             foreach ($subjects as $s) {
                 StudentSubject::create([
                     'student_id' => $student->id,
                     'subject_id' => $s->id,
-                    'status' => $s->level == $startLevel ? 'Registrado' : 'Falta'
+                    'status' => $s->level == $startLevel ? 'Registrado' : 'Falta',
+                    'gestion' => $gestion,
                 ]);
             }
 
@@ -1727,6 +1731,7 @@ class StudentController extends Controller
                             'student_id' => $student->id,
                             'subject_id' => $subject->id,
                             'status' => 'Registrado',
+                            'gestion' => (int) date('Y'),
                         ]);
                         $this->processedSubjectIds[] = $newRecord->id;
                     }
@@ -1797,7 +1802,7 @@ class StudentController extends Controller
                     if ($commit) {
                         StudentSubject::updateOrCreate(
                             ['student_id' => $student->id, 'subject_id' => $subject->id],
-                            ['status' => 'Falta']
+                            ['status' => 'Falta', 'gestion' => (int) date('Y')]
                         );
                     }
                     $missingByPrerequisite[] = [
@@ -2005,11 +2010,13 @@ class StudentController extends Controller
                 ->orderBy('level')
                 ->get();
 
+            $gestion = (int) date('Y');
             foreach ($subjects as $s) {
                 StudentSubject::create([
                     'student_id' => $validated['student_id'],
                     'subject_id' => $s->id,
-                    'status' => $s->level == $startLevel ? 'Registrado' : 'Falta'
+                    'status' => $s->level == $startLevel ? 'Registrado' : 'Falta',
+                    'gestion' => $gestion,
                 ]);
             }
 
@@ -2293,7 +2300,7 @@ class StudentController extends Controller
             foreach ($validated['subjects'] as $item) {
                 StudentSubject::updateOrCreate(
                     ['student_id' => $student->id, 'subject_id' => $item['subject_id']],
-                    ['status' => $item['status']]
+                    ['status' => $item['status'], 'gestion' => (int) date('Y')]
                 );
             }
 

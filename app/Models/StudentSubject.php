@@ -9,7 +9,12 @@ class StudentSubject extends Model
     protected $fillable = [
         'student_id',
         'subject_id',
-        'status'
+        'status',
+        'gestion',
+    ];
+
+    protected $casts = [
+        'gestion' => 'integer',
     ];
 
     public function student()
