@@ -59,6 +59,17 @@ class GradeController extends Controller
             $this->applyGestionFilter($qualificationsQuery, $year);
             $qualifications = $qualificationsQuery->get()->keyBy('student_id');
 
+            $currentRegistrations = \App\Models\StudentSubject::whereIn('student_id', $studentIds)
+                ->where('subject_id', $subjectId)
+                ->where('status', 'Registrado')
+                ->get()
+                ->keyBy('student_id');
+
+            $qualifications = $qualifications->filter(function ($qual) use ($currentRegistrations) {
+                $latestReg = $currentRegistrations->get($qual->student_id);
+                return !($latestReg && $latestReg->created_at > $qual->updated_at);
+            });
+
             $subject = Subject::find($subjectId);
 
             $studentsData = $students->map(function ($student) use ($columns, $qualifications, $subject) {

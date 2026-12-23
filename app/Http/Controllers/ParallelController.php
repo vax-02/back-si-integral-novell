@@ -206,15 +206,31 @@ class ParallelController extends Controller
                 ->get()
                 ->groupBy('student_id');
 
+            $currentRegistrations = \App\Models\StudentSubject::whereIn('student_id', $studentIds)
+                ->whereIn('subject_id', $subjects->pluck('id'))
+                ->where('status', 'Registrado')
+                ->get()
+                ->groupBy('student_id');
+
             $students = $studentParallels
-                ->map(function ($sp) use ($career, $subjects, $qualifications) {
+                ->map(function ($sp) use ($career, $subjects, $qualifications, $currentRegistrations) {
                     $student = $sp->student;
                     $user = $student?->user;
 
                     $studentQuals = $qualifications->get($student->id, collect())->keyBy('subject_id');
+                    $studentRegs = $currentRegistrations->get($student->id, collect())->groupBy('subject_id');
 
-                    $subjectGrades = $subjects->map(function ($subject) use ($studentQuals) {
+                    $subjectGrades = $subjects->map(function ($subject) use ($studentQuals, $studentRegs) {
                         $q = $studentQuals->get($subject->id);
+
+                        // Si la materia fue reinscrita (nuevo Registro) después de la calificación,
+                        // la nota anterior pertenece al intento reprobado y no debe mostrarse.
+                        $latestReg = $studentRegs->get($subject->id)?->sortByDesc('id')->first();
+                        $isStaleAttemptGrade = $q && $latestReg && $latestReg->created_at > $q->updated_at;
+                        if ($isStaleAttemptGrade) {
+                            $q = null;
+                        }
+
                         $final = $q?->final_grade;
                         $recovery = $q?->recovery_grade;
                         $hasAnyGrade = $final !== null || $recovery !== null;

@@ -384,22 +384,40 @@ class StudentController extends Controller
             $existing = $studentSubjects->get($subject->id);
             $currentStatus = $existing?->status ?? 'Sin registro';
 
-            // Si ya está Reprobado, conservarlo y no contar en el límite
-            if ($hasStatus($subject->id, 'Reprobado')) {
+            // Si ya está Reprobado, conservar historial y permitir reasignación (nuevo registro Registrado)
+            $isReprobado = $hasStatus($subject->id, 'Reprobado');
+            $prerequisiteMet = true;
+            $reason = $isReprobado ? 'Materia reprobada (se conserva historial). Puede reasignarse.' : 'Sin prerrequisito pendiente.';
+            $prerequisiteSigla = null;
+            if ($subject->subject_id) {
+                $prerequisiteMet = $isPassedSubject($subject->subject_id);
+                $pr = $subject->prerequisite;
+                $prerequisiteSigla = $pr?->sigla;
+                $reason = $prerequisiteMet
+                    ? ($isReprobado ? 'Reprobada; prerrequisito cumplido: ' . ($pr?->sigla ?? 'N/A') . '.' : 'Prerrequisito cumplido: ' . ($pr?->sigla ?? 'N/A') . '.')
+                    : 'Prerrequisito no cumplido: ' . ($pr?->sigla ?? 'N/A') . '.';
+            }
+
+            if ($isReprobado) {
+                $willAssign = $prerequisiteMet && ($registeredCount < $maxSubjects);
+                if ($willAssign) {
+                    $registeredCount++;
+                }
                 $result[] = [
                     'subject_id' => $subject->id,
                     'sigla' => $subject->sigla,
                     'name' => $subject->name,
                     'level' => (int) $subject->level,
                     'current_status' => $currentStatus,
-                    'resulting_status' => 'Reprobado',
-                    'action' => 'kept',
-                    'reason' => 'Registro de reprobado (se conserva).',
-                    'prerequisite_met' => true,
+                    'resulting_status' => $willAssign ? 'Registrado' : 'Reprobado',
+                    'action' => $willAssign ? 'enroll' : 'kept',
+                    'reason' => $reason . ($prerequisiteMet ? '' : ''),
+                    'prerequisite_sigla' => $prerequisiteSigla,
+                    'prerequisite_met' => $prerequisiteMet,
                     'select_options' => ['no-asignar' => 'No asignar', 'assign' => 'Asignar'],
-                    'default_action' => 'no-asignar',
-                    'counts_for_limit' => false,
-                    'limit_note' => '',
+                    'default_action' => $willAssign ? 'assign' : 'no-asignar',
+                    'counts_for_limit' => $willAssign,
+                    'limit_note' => (!$willAssign && $prerequisiteMet && $registeredCount >= $maxSubjects) ? ' (límite alcanzado)' : '',
                 ];
                 continue;
             }
@@ -586,8 +604,11 @@ class StudentController extends Controller
                 })
                 ->values();
 
-            $finalGrades = Qualification::where('student_id', $student->id)
+            $publishedQualifications = Qualification::where('student_id', $student->id)
                 ->where('published', true)
+                ->get();
+
+            $finalGrades = $publishedQualifications
                 ->whereNotNull('final_grade')
                 ->pluck('final_grade', 'subject_id');
 
@@ -604,10 +625,149 @@ class StudentController extends Controller
                     ];
                 });
 
+            $careerIds = $student->studentCareers->pluck('career_id')->filter()->values();
+            $careers = Career::whereIn('id', $careerIds)->get()->keyBy('id');
+            $careerSubjects = Subject::whereIn('career_id', $careerIds)
+                ->orderBy('level')
+                ->orderBy('name')
+                ->get()
+                ->groupBy('career_id');
+
+            $ssBySubject = StudentSubject::where('student_id', $student->id)
+                ->whereIn('subject_id', $careerSubjects->flatten()->pluck('id'))
+                ->get()
+                ->keyBy('subject_id');
+
+            $qualsBySubject = $publishedQualifications
+                ->whereIn('subject_id', $careerSubjects->flatten()->pluck('id'))
+                ->groupBy('subject_id');
+
+            $planByCareer = [];
+            $trackingByCareer = [];
+
+            foreach ($careerIds as $careerId) {
+                $career = $careers->get($careerId);
+                $subjects = $careerSubjects->get($careerId, collect());
+
+                $planSubjects = $subjects->map(function ($subject) use ($ssBySubject, $qualsBySubject) {
+                    $ss = $ssBySubject->get($subject->id);
+                    $quals = $qualsBySubject->get($subject->id, collect());
+
+                    $bestQual = $quals->sortByDesc(function ($q) {
+                        $effective = $q->final_grade;
+                        if ($effective !== null && $q->recovery_grade !== null && (float) $effective < 61 && (float) $q->recovery_grade >= 51) {
+                            $effective = $q->recovery_grade;
+                        }
+                        $approved = $effective !== null && (float) $effective >= 61;
+                        return ($approved ? 1000 : 0) + (float) ($effective ?? -1);
+                    })->first();
+
+                    $final = $bestQual?->final_grade;
+                    $recovery = $bestQual?->recovery_grade;
+                    $effective = $final;
+                    if ($effective !== null && $recovery !== null && (float) $effective < 61 && (float) $recovery >= 51) {
+                        $effective = $recovery;
+                    }
+
+                    $status = $ss?->status ?? 'Falta';
+                    $isApproved = $effective !== null && (float) $effective >= 61;
+                    $isFailed = $effective !== null && (float) $effective < 61;
+
+                    if ($status === 'Aprobado' || $isApproved) {
+                        $status = 'Aprobado';
+                    } elseif ($isFailed) {
+                        // En plan de estudios, si reprobó se muestra como pendiente (Falta), sin nota.
+                        $status = 'Falta';
+                        $final = null;
+                        $recovery = null;
+                        $effective = null;
+                    } elseif ($status !== 'Registrado') {
+                        $status = 'Falta';
+                    }
+
+                    return [
+                        'subject_id' => $subject->id,
+                        'sigla' => $subject->sigla,
+                        'name' => $subject->name,
+                        'level' => (int) $subject->level,
+                        'status' => $status,
+                        'final_grade' => $final !== null ? (float) $final : null,
+                        'recovery_grade' => $recovery !== null ? (float) $recovery : null,
+                        'effective_grade' => $effective !== null ? (float) $effective : null,
+                        'gestion' => $ss?->gestion ?? ($bestQual ? (int) ($bestQual->gestion ?: ($bestQual->created_at?->format('Y') ?: date('Y'))) : null),
+                    ];
+                })->values();
+
+                $trackingRows = collect();
+                foreach ($subjects as $subject) {
+                    $quals = $qualsBySubject->get($subject->id, collect());
+                    foreach ($quals as $q) {
+                        $final = $q->final_grade;
+                        $recovery = $q->recovery_grade;
+                        $effective = $final;
+                        $passedWithRecovery = false;
+                        if ($effective !== null && $recovery !== null && (float) $effective < 61 && (float) $recovery >= 51) {
+                            $effective = $recovery;
+                            $passedWithRecovery = true;
+                        }
+                        $obs = 'Sin nota';
+                        if ($effective !== null) {
+                            if ((float) $effective >= 61) {
+                                $obs = $passedWithRecovery ? 'Aprobado (recuperación)' : 'Aprobado';
+                            } else {
+                                $obs = 'Reprobado';
+                            }
+                        }
+
+                        $trackingRows->push([
+                            'subject_id' => $subject->id,
+                            'sigla' => $subject->sigla,
+                            'name' => $subject->name,
+                            'level' => (int) $subject->level,
+                            'gestion' => (int) ($q->gestion ?: $q->created_at?->format('Y') ?: date('Y')),
+                            'final_grade' => $final !== null ? (float) $final : null,
+                            'recovery_grade' => $recovery !== null ? (float) $recovery : null,
+                            'effective_grade' => $effective !== null ? (float) $effective : null,
+                            'observation' => $obs,
+                        ]);
+                    }
+                }
+
+                $trackingByGestion = $trackingRows
+                    ->sortBy([['gestion', 'desc'], ['level', 'asc'], ['name', 'asc']])
+                    ->groupBy('gestion')
+                    ->map(function ($rows, $gestion) {
+                        $items = $rows->values();
+                        return [
+                            'gestion' => (int) $gestion,
+                            'subjects' => $items,
+                            'approved' => $items->filter(fn ($r) => str_starts_with($r['observation'], 'Aprobado'))->count(),
+                            'failed' => $items->filter(fn ($r) => $r['observation'] === 'Reprobado')->count(),
+                        ];
+                    })
+                    ->values();
+
+                $planByCareer[] = [
+                    'career_id' => $careerId,
+                    'career_name' => $career?->name ?? 'Carrera',
+                    'career_type' => $career ? (int) $career->type : null,
+                    'subjects' => $planSubjects,
+                ];
+
+                $trackingByCareer[] = [
+                    'career_id' => $careerId,
+                    'career_name' => $career?->name ?? 'Carrera',
+                    'career_type' => $career ? (int) $career->type : null,
+                    'gestiones' => $trackingByGestion,
+                ];
+            }
+
             return response()->json([
                 'student'          => $student,
                 'parallel_history' => $parallelHistory,
                 'subject_history'  => $subjectHistory,
+                'plan_by_career'   => $planByCareer,
+                'tracking_by_career' => $trackingByCareer,
             ]);
 
         }catch(\Exception $e){
@@ -899,7 +1059,8 @@ class StudentController extends Controller
             $manualSelections = $request->input('selections'); // [subject_id => 'assign'|'no-asignar']
             $manualSelections = is_array($manualSelections) ? $manualSelections : null;
 
-            DB::transaction(function () use ($student, $studentCareer, $parallel, $reactivateRow, $maxSubjects, $manualSelections) {
+            $registeredCount = 0;
+            DB::beginTransaction();
                 $studentCareer->update(['status' => 'Activo']);
 
                 // Desactivar paralelos activos de esta carrera (por seguridad).
@@ -956,7 +1117,6 @@ class StudentController extends Controller
                 };
 
                 $subjectsToEvaluate = $careerSubjects->sortBy([['level', 'asc'], ['name', 'asc']]);
-                $registeredCount = 0;
 
                 foreach ($subjectsToEvaluate as $subject) {
                     if ($isPassedSubject($subject->id)) {
@@ -969,10 +1129,7 @@ class StudentController extends Controller
                         continue;
                     }
 
-                    // Conservar registro de reprobado.
-                    if ($hasStatus($subject->id, 'Reprobado')) {
-                        continue;
-                    }
+                    $alreadyReprobado = $hasStatus($subject->id, 'Reprobado');
 
                     $prerequisiteMet = true;
                     if ($subject->subject_id) {
@@ -987,6 +1144,26 @@ class StudentController extends Controller
                         $shouldAssign = ($prerequisiteMet && $registeredCount < $maxSubjects);
                     }
 
+                    if ($alreadyReprobado) {
+                        // Conservar historial reprobado; si se asigna, crear nueva inscripción Registrado (no pisar el reprobado)
+                        if ($shouldAssign) {
+                            $alreadyRegistered = StudentSubject::where('student_id', $student->id)
+                                ->where('subject_id', $subject->id)
+                                ->where('status', 'Registrado')
+                                ->exists();
+                            if (!$alreadyRegistered) {
+                                StudentSubject::create([
+                                    'student_id' => $student->id,
+                                    'subject_id' => $subject->id,
+                                    'status' => 'Registrado',
+                                    'gestion' => (int) date('Y'),
+                                ]);
+                            }
+                            $registeredCount++;
+                        }
+                        continue;
+                    }
+
                     StudentSubject::updateOrCreate(
                         ['student_id' => $student->id, 'subject_id' => $subject->id],
                         [
@@ -999,13 +1176,22 @@ class StudentController extends Controller
                         $registeredCount++;
                     }
                 }
-            });
+
+                if ($registeredCount < 1) {
+                    DB::rollBack();
+                    return response()->json([
+                        'error' => 'Debe asignar al menos 1 materia para la readmisión.'
+                    ], 422);
+                }
+
+            DB::commit();
 
             return response()->json([
                 'message' => 'Readmisión procesada correctamente.',
                 'parallel_id' => $parallel->id,
             ]);
         } catch (Exception $e) {
+            DB::rollBack();
             return response()->json([
                 'error' => 'Error al procesar readmisión: ' . $e->getMessage()
             ], 500);
@@ -2383,6 +2569,17 @@ class StudentController extends Controller
             ->whereIn('subject_id', $careerSubjectIds)
             ->get()
             ->keyBy('subject_id');
+
+        // Ignorar calificaciones de intentos anteriores cuando ya existe una reinscripción (Registrado) más nueva.
+        $latestRegistrations = StudentSubject::where('student_id', $student->id)
+            ->whereIn('subject_id', $careerSubjectIds)
+            ->where('status', 'Registrado')
+            ->get()
+            ->keyBy('subject_id');
+        $publishedGrades = $publishedGrades->filter(function ($q) use ($latestRegistrations) {
+            $reg = $latestRegistrations->get($q->subject_id);
+            return !($reg && $reg->created_at > $q->updated_at);
+        });
 
         $approved = [];
         $repeated = [];
