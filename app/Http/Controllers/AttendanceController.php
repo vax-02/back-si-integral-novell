@@ -540,11 +540,7 @@ class AttendanceController extends Controller
         ]);
 
         $user = $request->user();
-        $docente = Docente::where('user_id', $user->id)->first();
-
-        if (!$docente) {
-            return response()->json(['docente' => null]);
-        }
+        $user->loadMissing('schedules', 'docente');
 
         $from = Carbon::parse($request->from)->startOfDay();
         $to = Carbon::parse($request->to)->endOfDay();
@@ -552,7 +548,7 @@ class AttendanceController extends Controller
             return response()->json(['error' => 'La fecha inicial no puede ser mayor que la final.'], 422);
         }
 
-        $schedules = $docente->schedules;
+        $schedules = $user->schedules;
         $byDay = $schedules->groupBy('day')
             ->map(fn($items) => $items->pluck('entry_time')->sort()->values()->all());
 
@@ -560,7 +556,7 @@ class AttendanceController extends Controller
             return response()->json(['docente' => null]);
         }
 
-        $pin = $docente->biometric_pin;
+        $pin = $user->biometric_pin;
         $records = $pin
             ? AttendanceRecord::where('biometric_pin', $pin)
                 ->whereBetween('clock_at', [$from, $to])
@@ -574,6 +570,7 @@ class AttendanceController extends Controller
         $totalLate = 0;
         $totalDays = 0;
         $totalMinutesLate = 0;
+        $tolerance = (int) ($user->tolerance_minutes ?? 0);
 
         $cursor = $from->copy();
         while ($cursor->lte($to)) {
@@ -595,7 +592,7 @@ class AttendanceController extends Controller
                     $bestDiff = PHP_INT_MAX;
                     foreach ($refs as $ri => $reference) {
                         $refTime = strtotime($reference);
-                        $minWindow = $refTime - ($docente->tolerance_minutes * 60);
+                        $minWindow = $refTime - ($tolerance * 60);
                         $maxWindow = $refTime + (6 * 3600);
                         if ($clockTime < $minWindow) continue;
                         if ($clockTime > $maxWindow) continue;
@@ -635,7 +632,7 @@ class AttendanceController extends Controller
 
                 $entries = [];
                 foreach ($refs as $ri => $reference) {
-                    $allowed = Carbon::parse($reference)->addMinutes($docente->tolerance_minutes);
+                    $allowed = Carbon::parse($reference)->addMinutes($tolerance);
                     $clock = null;
                     $status = 'falta';
                     $minutesLate = null;
@@ -668,7 +665,7 @@ class AttendanceController extends Controller
                 $days[] = [
                     'date'      => $dateStr,
                     'day'       => $dayName,
-                    'tolerance' => $docente->tolerance_minutes,
+                    'tolerance' => $tolerance,
                     'entries'   => $entries,
                 ];
             }
@@ -702,9 +699,9 @@ class AttendanceController extends Controller
 
         return response()->json([
             'docente' => [
-                'id'            => $docente->id,
-                'name'          => trim(($docente->user->name ?? '') . ' ' . ($docente->user->first_lastname ?? '') . ' ' . ($docente->user->second_lastname ?? '')),
-                'tolerance'     => $docente->tolerance_minutes,
+                'id'            => $user->docente?->id ?? $user->id,
+                'name'          => trim(($user->name ?? '') . ' ' . ($user->first_lastname ?? '') . ' ' . ($user->second_lastname ?? '')),
+                'tolerance'     => $tolerance,
                 'days'          => $days,
                 'weekly'        => array_values($weekly),
                 'monthly'       => array_values($monthly),

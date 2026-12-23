@@ -9,15 +9,16 @@ use Illuminate\Support\Facades\DB;
 
 class WorkshopController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
         try {
-            $workshops = Workshop::withCount('modules')->withCount('editions')->get();
+            $perPage = $request->input('per_page', 10);
+            $workshops = Workshop::withCount('modules')->withCount('editions')->orderByDesc('id')->paginate($perPage);
             $active = Workshop::where('status', true)->count();
 
             return response()->json([
                 'workshops' => $workshops,
-                'total' => $workshops->count(),
+                'total' => $workshops->total(),
                 'active' => $active,
             ]);
         } catch (\Exception $e) {

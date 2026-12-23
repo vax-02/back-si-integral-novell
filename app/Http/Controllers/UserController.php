@@ -79,7 +79,7 @@ class UserController extends Controller
         }
 
         $validated = $request->validate([
-            'phone' => ['required', 'string', 'digits_between:8', 'regex:/^[0-9]+$/'],
+            'phone' => ['required', 'string', 'digits:8', 'regex:/^[0-9]+$/'],
         ]);
 
         try {
