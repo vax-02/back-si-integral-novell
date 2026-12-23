@@ -1337,8 +1337,8 @@ class StudentController extends Controller
                             'status' => true,
                         ]);
 
-                        // Arrastre: enrolar también en paralelo del nivel previo para calificar materias arrastradas
-                        if (!empty($evaluation['arrastre'])) {
+                        // Arrastre: NIVEL == 1 => también enrolar en paralelo actual (2 paralelos). NIVEL > 1 => solo superior (inferior manual).
+                        if (!empty($evaluation['arrastre']) && (int)($preview['current_level'] ?? 0) === 1) {
                             $prevParallel = Parallel::where('course_id', $parallel->course_id)
                                 ->where('status', 1)
                                 ->where('paralelo', $parallel->paralelo)
@@ -1378,12 +1378,16 @@ class StudentController extends Controller
             } else {
                 // NO puede avanzar
                 if (!empty($preview['all_failed'])) {
-                    // Reprueba todo: constancia reprobado + reinscripción, queda sin paralelo
+                    // Reprueba todo: constancia reprobado + reinscripción.
+                    // Nivel 1: se queda en el mismo paralelo. Nivel > 1: se le quita el paralelo.
                     $evaluation = $this->evaluateAdvance($student, $career, true);
-                    StudentParallel::where('student_id', $student->id)
-                        ->where('parallel_id', $parallel->id)
-                        ->where('status', true)
-                        ->update(['status' => false]);
+                    $currentLevelEval = (int) ($preview['current_level'] ?? 0);
+                    if ($currentLevelEval > 1) {
+                        StudentParallel::where('student_id', $student->id)
+                            ->where('parallel_id', $parallel->id)
+                            ->where('status', true)
+                            ->update(['status' => false]);
+                    }
                     foreach (($evaluation['repeated'] ?? []) as $rep) {
                         $subjectId = $rep['id'] ?? null;
                         if (!$subjectId) continue;
@@ -1404,7 +1408,7 @@ class StudentController extends Controller
                     $results['details'][] = [
                         'student_id' => $student->id,
                         'name' => trim($student->user->name . ' ' . $student->user->first_lastname . ' ' . $student->user->second_lastname),
-                        'action' => 'all_failed_unassigned',
+                        'action' => $currentLevelEval > 1 ? 'all_failed_unassigned' : 'all_failed_stay_parallel',
                         'reasons' => count($preview['block_reasons'] ?? []),
                     ];
                 } else {
@@ -2070,14 +2074,20 @@ class StudentController extends Controller
                 }
 
                 if (empty($evaluation['can_advance'])) {
-                    // Caso "reprueba todo": no avanza, queda sin paralelo, se reasignan materias y queda constancia de reprobado.
+                    // Caso "reprueba todo": reasigna materias y deja constancia de reprobado.
+                    // Nivel 1: se queda en el mismo paralelo. Nivel > 1: se le quita el paralelo.
                     if (!empty($evaluation['all_failed'])) {
-                        StudentParallel::where('student_id', $student->id)
-                            ->whereHas('parallel.course', function ($query) use ($career) {
-                                $query->where('career_id', $career->id);
-                            })
-                            ->where('status', true)
-                            ->update(['status' => false]);
+                        $currentLevelEval = (int) ($evaluation['current_level'] ?? $currentLevel);
+
+                        if ($currentLevelEval > 1) {
+                            StudentParallel::where('student_id', $student->id)
+                                ->whereHas('parallel.course', function ($query) use ($career) {
+                                    $query->where('career_id', $career->id);
+                                })
+                                ->where('status', true)
+                                ->update(['status' => false]);
+                        }
+                        // Nivel == 1: se mantiene en el mismo paralelo (no se desactiva)
 
                         foreach (($evaluation['repeated'] ?? []) as $rep) {
                             $subjectId = $rep['id'] ?? null;
@@ -2096,11 +2106,13 @@ class StudentController extends Controller
                             }
                         }
 
-                        $summary['skipped_last_level']++; // reutiliza contador de "no avanza / queda" (sin paralelo)
+                        $summary['skipped_last_level']++; // reutiliza contador de "no avanza / queda"
                         $skippedLastLevel[] = [
                             'id' => $student->id,
                             'name' => trim(($student->user->name ?? '') . ' ' . ($student->user->first_lastname ?? '') . ' ' . ($student->user->second_lastname ?? '')),
-                            'reason' => 'Reprobó todas las materias del nivel (queda sin paralelo, materias reasignadas con constancia de reprobado)',
+                            'reason' => $currentLevelEval > 1
+                                ? 'Reprobó todas las materias del nivel (queda sin paralelo, materias reasignadas con constancia de reprobado)'
+                                : 'Reprobó todas las materias del nivel (se queda en el mismo paralelo, materias reasignadas con constancia de reprobado)',
                             'block_reasons' => $evaluation['block_reasons'] ?? [],
                         ];
                         continue;
@@ -2153,12 +2165,14 @@ class StudentController extends Controller
                         'status' => true,
                     ]);
 
-                    // Caso arrastre: además inscribir en paralelo del nivel previo para poder calificar materias arrastradas.
-                    if (!empty($evaluation['arrastre']) && !empty($evaluation['current_parallel']['id'])) {
+                    // Caso arrastre (REPRUEBA Y APRUEBA):
+                    // - NIVEL == 1: tiene 2 paralelos (siguiente + actual) para calificar arrastres.
+                    // - NIVEL > 1: solo paralelo superior; el inferior se asigna manualmente.
+                    $currentLevelEval = (int) ($evaluation['current_level'] ?? $currentLevel);
+                    if (!empty($evaluation['arrastre']) && $currentLevelEval === 1 && !empty($evaluation['current_parallel']['id'])) {
                         $currentParallelModel = Parallel::with('course')->find($evaluation['current_parallel']['id']);
                         $prevParallel = null;
                         if ($currentParallelModel && $currentParallelModel->course) {
-                            // Preferir mismo nombre/turno en nivel previo
                             $prevParallel = Parallel::where('course_id', $currentParallelModel->course_id)
                                 ->where('status', 1)
                                 ->where('id', $currentParallelModel->id)
@@ -2172,7 +2186,6 @@ class StudentController extends Controller
                             }
                         }
                         if (!$prevParallel) {
-                            // fallback: cualquier paralelo activo del nivel actual
                             $prevCourse = Course::where('career_id', $career->id)
                                 ->where('level', $evaluation['current_level'] ?? $currentLevel)
                                 ->first();
