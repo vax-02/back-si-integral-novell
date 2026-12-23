@@ -26,4 +26,9 @@ class Parallel extends Model
     {
         return $this->hasMany(StudentParallel::class);
     }
+
+    public function docenteSubjects()
+    {
+        return $this->hasMany(DocenteSubject::class);
+    }
 }

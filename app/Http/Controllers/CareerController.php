@@ -20,7 +20,14 @@ class CareerController extends Controller
     public function index()
     {
         try {
-            $careers = Career::withCount('subjects')->withCount('students')->get();
+            $careers = Career::withCount('subjects')
+                ->withCount('students')
+                ->withCount([
+                    'students as active_students_count' => function ($query) {
+                        $query->where('status', 'Activo');
+                    },
+                ])
+                ->get();
             $careersActivas = Career::where('status', 1)->count();
             $totalSubjects = $careers->sum('subjects_count');
 
@@ -167,18 +174,65 @@ class CareerController extends Controller
     public function show(Career $career)
     {
         try {
-            $career->load('subjects');
+            $career->load([
+                'subjects',
+                'subjects.docenteSubjects.docente.user',
+                'subjects.docenteSubjects.parallel.course',
+            ]);
 
             $grouped = $career->subjects
                 ->sortBy('level')
                 ->groupBy('level')
                 ->map(function ($items, $level) {
+                    $subjects = $items->map(function ($subject) {
+                        $assignments = $subject->docenteSubjects
+                            ->filter(function ($ds) use ($subject) {
+                                // Solo asignaciones del mismo nivel/carrera (paralelo del curso correspondiente)
+                                $course = $ds->parallel?->course;
+                                return $course
+                                    && (int) $course->career_id === (int) $subject->career_id
+                                    && (int) $course->level === (int) $subject->level;
+                            })
+                            ->sortBy(function ($ds) {
+                                $p = $ds->parallel;
+                                return (($p?->paralelo ?? '') . '|' . ($p?->turno ?? ''));
+                            })
+                            ->map(function ($ds) {
+                                $docente = $ds->docente;
+                                $user = $docente?->user;
+                                $name = trim(($user?->name ?? '') . ' ' . ($user?->first_lastname ?? '') . ' ' . ($user?->second_lastname ?? ''));
+                                return [
+                                    'docente_subject_id' => $ds->id,
+                                    'parallel_id' => $ds->parallel_id,
+                                    'paralelo' => $ds->parallel?->paralelo,
+                                    'turno' => $ds->parallel?->turno,
+                                    'docente_name' => $name !== '' ? $name : 'Sin docente',
+                                    'status' => (bool) $ds->status,
+                                ];
+                            })
+                            ->values();
+
+                        return [
+                            'id' => $subject->id,
+                            'name' => $subject->name,
+                            'sigla' => $subject->sigla,
+                            'level' => (int) $subject->level,
+                            'career_id' => $subject->career_id,
+                            'subject_id' => $subject->subject_id,
+                            'theory_weight' => $subject->theory_weight,
+                            'practice_weight' => $subject->practice_weight,
+                            'num_parciales' => $subject->num_parciales,
+                            'parallel_assignments' => $assignments,
+                        ];
+                    })->values();
+
                     return [
                         'level' => (int) $level,
-                        'subjects' => $items->values(),
+                        'subjects' => $subjects,
                     ];
                 })
                 ->values();
+
             return response()->json([
                 'id' => $career->id,
                 'name' => $career->name,

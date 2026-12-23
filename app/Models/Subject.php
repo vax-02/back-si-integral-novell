@@ -51,4 +51,9 @@ class Subject extends Model
                     ->wherePivot('status', true)
                     ->withTimestamps();
     }
+
+    public function docenteSubjects()
+    {
+        return $this->hasMany(DocenteSubject::class);
+    }
 }
