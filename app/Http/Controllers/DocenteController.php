@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Docente;
 use App\Models\DocenteSubject;
 use App\Models\Parallel;
+use App\Models\Qualification;
 use App\Models\User;
 use App\Models\UserRoles;
 use Exception;
@@ -316,31 +317,53 @@ class DocenteController extends Controller
                 return response()->json(['subjects' => []]);
             }
 
+            $year = (int) ($request->input('year') ?: date('Y'));
+
             $assignments = $docente->subjects()
                 ->wherePivot('status', true)
                 ->with(['career'])
                 ->get()
-                ->map(function ($subject) use ($docente) {
+                ->map(function ($subject) use ($year) {
                     $parallel = Parallel::with('course.career')
                         ->find($subject->pivot->parallel_id);
 
+                    $qualificationsQuery = Qualification::where('subject_id', $subject->id)
+                        ->where('parallel_id', $subject->pivot->parallel_id)
+                        ->where(function ($q) use ($year) {
+                            $q->where('gestion', $year)
+                              ->orWhere(function ($q2) use ($year) {
+                                  $q2->whereNull('gestion')->whereYear('created_at', $year);
+                              });
+                        });
+
+                    $gradesCount = (clone $qualificationsQuery)->count();
+                    $published = $gradesCount > 0 && (clone $qualificationsQuery)->where('published', true)->exists();
+                    $allPublished = $gradesCount > 0 && !(clone $qualificationsQuery)->where('published', false)->exists();
+
+                    $career = $subject->career ?: ($parallel?->course?->career);
                     return [
-                        'id'            => $subject->id,
-                        'name'          => $subject->name,
-                        'sigla'         => $subject->sigla,
-                        'level'         => $subject->level,
-                        'career'        => $subject->career ? $subject->career->name : ($parallel->course->career->name ?? '—'),
-                        'parallel_id'   => $subject->pivot->parallel_id,
-                        'parallel_name' => $parallel ? $parallel->paralelo : '—',
-                        'turno'         => $parallel ? $parallel->turno : '—',
-                        'course_id'     => $parallel && $parallel->course ? $parallel->course->id : null,
-                        'course_name'   => $parallel && $parallel->course ? $parallel->course->name : '—',
-                        'course_level'  => $parallel && $parallel->course ? $parallel->course->level : null,
+                        'id'              => $subject->id,
+                        'name'            => $subject->name,
+                        'sigla'           => $subject->sigla,
+                        'level'           => $subject->level,
+                        'career'          => $career ? $career->name : '—',
+                        'career_type'     => $career ? (int) $career->type : null,
+                        'parallel_id'     => $subject->pivot->parallel_id,
+                        'parallel_name'   => $parallel ? $parallel->paralelo : '—',
+                        'turno'           => $parallel ? $parallel->turno : '—',
+                        'course_id'       => $parallel && $parallel->course ? $parallel->course->id : null,
+                        'course_name'     => $parallel && $parallel->course ? $parallel->course->name : '—',
+                        'course_level'    => $parallel && $parallel->course ? $parallel->course->level : null,
+                        'grades_published' => $published,
+                        'grades_all_published' => $allPublished,
+                        'grades_count'    => $gradesCount,
+                        'gestion'         => $year,
                     ];
                 });
 
             return response()->json([
                 'subjects' => $assignments,
+                'year' => $year,
             ]);
         } catch (Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
