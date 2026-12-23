@@ -51,7 +51,7 @@ class GradeController extends Controller
                 ->orderBy('order')
                 ->get();
 
-            $year = $this->resolveGestion($request->input('year', date('Y')));
+            $year = $this->resolveGestion(date('Y'));
             $qualificationsQuery = Qualification::where('subject_id', $subjectId)
                 ->where('course_id', $parallel->course_id)
                 ->where('parallel_id', $parallelId)
@@ -130,7 +130,6 @@ class GradeController extends Controller
             'course_id' => 'required|integer|exists:courses,id',
             'parallel_id' => 'required|integer|exists:parallels,id',
             'evaluation_column_id' => 'required|integer|exists:evaluation_columns,id',
-            'year' => 'nullable|integer',
             'grade' => 'nullable|numeric|min:0|max:100',
         ]);
 
@@ -141,7 +140,7 @@ class GradeController extends Controller
             $this->assertStudentInParallel((int) $request->student_id, (int) $request->parallel_id);
             $this->assertCourseMatchesParallel((int) $request->course_id, (int) $request->parallel_id);
             $this->assertEvaluationColumn((int) $request->evaluation_column_id, (int) $request->subject_id, (int) $request->parallel_id);
-            $gestion = $this->resolveGestion($request->input('year'));
+            $gestion = $this->resolveGestion(date('Y'));
             $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id, $gestion);
 
             $qualification = Qualification::where('student_id', $request->student_id)
@@ -232,13 +231,12 @@ class GradeController extends Controller
             'parcial' => 'required|integer|min:1|max:4',
             'weight' => 'required|numeric|min:0|max:1',
             'order' => 'integer|min:0',
-            'year' => 'nullable|integer',
         ]);
 
         try {
             $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
             $this->assertCourseMatchesParallel((int) $request->course_id, (int) $request->parallel_id);
-            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id, $request->input('year'));
+            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id, date('Y'));
 
             $column = EvaluationColumn::create([
                 'subject_id' => $request->subject_id,
@@ -270,7 +268,7 @@ class GradeController extends Controller
         try {
             $column = EvaluationColumn::findOrFail($id);
             $this->assertDocenteAssignment($request, (int) $column->subject_id, (int) $column->parallel_id);
-            $this->assertNotPublished((int) $column->subject_id, (int) $column->parallel_id, $request->input('year'));
+            $this->assertNotPublished((int) $column->subject_id, (int) $column->parallel_id, date('Y'));
 
             QualificationDetail::where('evaluation_column_id', $id)->delete();
             $column->delete();
@@ -291,14 +289,13 @@ class GradeController extends Controller
         $request->validate([
             'subject_id' => 'required|integer|exists:subjects,id',
             'parallel_id' => 'required|integer|exists:parallels,id',
-            'year' => 'nullable|integer',
         ]);
 
         try {
             DB::beginTransaction();
             $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
 
-            $year = $this->resolveGestion($request->input('year', date('Y')));
+            $year = $this->resolveGestion(date('Y'));
             $query = Qualification::where('subject_id', $request->subject_id)
                 ->where('parallel_id', $request->parallel_id);
             $this->applyGestionFilter($query, $year);
@@ -376,13 +373,12 @@ class GradeController extends Controller
         $request->validate([
             'subject_id' => 'required|integer|exists:subjects,id',
             'parallel_id' => 'required|integer|exists:parallels,id',
-            'year' => 'nullable|integer',
         ]);
 
         try {
             $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
 
-            $year = $this->resolveGestion($request->input('year', date('Y')));
+            $year = $this->resolveGestion(date('Y'));
             $query = Qualification::where('subject_id', $request->subject_id)
                 ->where('parallel_id', $request->parallel_id);
             $this->applyGestionFilter($query, $year);
@@ -445,7 +441,7 @@ class GradeController extends Controller
         try {
             $column = EvaluationColumn::findOrFail($id);
             $this->assertDocenteAssignment($request, (int) $column->subject_id, (int) $column->parallel_id);
-            $this->assertNotPublished((int) $column->subject_id, (int) $column->parallel_id, $request->input('year'));
+            $this->assertNotPublished((int) $column->subject_id, (int) $column->parallel_id, date('Y'));
 
             $data = [
                 'name' => $request->name,
@@ -483,7 +479,6 @@ class GradeController extends Controller
             'subject_id' => 'required|integer|exists:subjects,id',
             'course_id' => 'required|integer|exists:courses,id',
             'parallel_id' => 'required|integer|exists:parallels,id',
-            'year' => 'nullable|integer',
             'recovery_grade' => 'nullable|numeric|min:0|max:100',
         ]);
 
@@ -491,13 +486,13 @@ class GradeController extends Controller
             $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
             $this->assertStudentInParallel((int) $request->student_id, (int) $request->parallel_id);
             $this->assertCourseMatchesParallel((int) $request->course_id, (int) $request->parallel_id);
-            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id, $request->input('year'));
+            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id, date('Y'));
 
             $qualification = Qualification::where('student_id', $request->student_id)
                 ->where('subject_id', $request->subject_id)
                 ->where('course_id', $request->course_id)
                 ->where('parallel_id', $request->parallel_id);
-            $this->applyGestionFilter($qualification, $request->input('year'));
+            $this->applyGestionFilter($qualification, date('Y'));
             $qualification = $qualification->first();
 
             if (! $qualification) {
@@ -527,7 +522,6 @@ class GradeController extends Controller
         $request->validate([
             'subject_id' => 'required|integer|exists:subjects,id',
             'parallel_id' => 'required|integer|exists:parallels,id',
-            'year' => 'nullable|integer',
             'theory_weight' => 'required|numeric|min:0|max:1',
             'practice_weight' => 'required|numeric|min:0|max:1',
             'num_parciales' => 'required|integer|min:1|max:4',
@@ -535,7 +529,7 @@ class GradeController extends Controller
 
         try {
             $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
-            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id, $request->input('year'));
+            $this->assertNotPublished((int) $request->subject_id, (int) $request->parallel_id, date('Y'));
 
             $subject = Subject::findOrFail($request->subject_id);
             $subject->update([
@@ -567,7 +561,6 @@ class GradeController extends Controller
         $request->validate([
             'subject_id' => 'required|integer|exists:subjects,id',
             'parallel_id' => 'required|integer|exists:parallels,id',
-            'year' => 'nullable|integer',
         ]);
 
         try {
@@ -575,7 +568,7 @@ class GradeController extends Controller
 
             $parallel = Parallel::with('course.career')->findOrFail($request->parallel_id);
             $subject = Subject::findOrFail($request->subject_id);
-            $year = $this->resolveGestion($request->input('year', date('Y')));
+            $year = $this->resolveGestion(date('Y'));
 
             $columns = EvaluationColumn::where('subject_id', $subject->id)
                 ->where('parallel_id', $parallel->id)
@@ -600,7 +593,7 @@ class GradeController extends Controller
                 ->where('course_id', $parallel->course_id)
                 ->where('parallel_id', $parallel->id)
                 ->with('details');
-            $this->applyGestionFilter($qualificationsQuery, $request->input('year'));
+            $this->applyGestionFilter($qualificationsQuery, date('Y'));
             $qualifications = $qualificationsQuery->get()->keyBy('student_id');
 
             $reportData = $students->map(function ($student) use ($columnsByParcial, $qualifications, $subject) {
@@ -717,7 +710,7 @@ class GradeController extends Controller
                     'total_estudiantes' => $totalStudents,
                     'aprobados' => $aprobados,
                     'reprobados' => $reprobados,
-                    'promedio_general' => round($promedioGeneral, 2),
+                    'promedio_general' => (int) round($promedioGeneral),
                 ],
             ]);
         } catch (HttpException $e) {
@@ -735,7 +728,7 @@ class GradeController extends Controller
         try {
             $parallel = Parallel::with('course.career')->findOrFail($parallelId);
             $course = $parallel->course;
-            $year = $request->input('year');
+            $year = date('Y');
 
             $subjects = Subject::where('career_id', $course->career_id)
                 ->where('level', $course->level)
@@ -832,7 +825,7 @@ class GradeController extends Controller
                 'subjects' => $subjects,
                 'students' => $rows,
                 'summary' => [
-                    'promedio_general' => count($allGrades) > 0 ? round(array_sum($allGrades) / count($allGrades), 2) : null,
+                    'promedio_general' => count($allGrades) > 0 ? (int) round(array_sum($allGrades) / count($allGrades)) : null,
                     'aprobados' => $approved,
                     'reprobados' => $failed,
                     'total_notas' => count($allGrades),
@@ -905,13 +898,12 @@ class GradeController extends Controller
         $request->validate([
             'subject_id' => 'required|integer|exists:subjects,id',
             'parallel_id' => 'required|integer|exists:parallels,id',
-            'year' => 'nullable|integer',
         ]);
 
         try {
             $this->assertDocenteAssignment($request, (int) $request->subject_id, (int) $request->parallel_id);
 
-            $year = $this->resolveGestion($request->input('year', date('Y')));
+            $year = $this->resolveGestion(date('Y'));
             $service = new ParcialReportExportService;
             $path = $service->generate((int) $request->subject_id, (int) $request->parallel_id, $year);
 

@@ -421,26 +421,37 @@ class MaterialController extends Controller
     public function destroy(Request $request, $id)
     {
         try {
-            $docente = $this->getAuthenticatedDocente($request);
+            $user = $request->user();
+            $isAdmin = $user->roles()->where('roles.id', 1)->exists();
 
-            $material = Material::where('id', $id)
-                ->where('docente_id', $docente->id)
-                ->firstOrFail();
+            $material = Material::findOrFail($id);
+
+            if (!$isAdmin) {
+                $docente = Docente::where('user_id', $user->id)->first();
+                if (!$docente || (int) $material->docente_id !== (int) $docente->id) {
+                    return response()->json(['error' => 'No tienes permiso para eliminar este material.'], 403);
+                }
+            }
 
             // Obtener todos los materiales que comparten el mismo archivo
             $group = Material::where('file_path', $material->file_path)
-                ->where('docente_id', $docente->id)
+                ->where('docente_id', $material->docente_id)
                 ->get();
 
-            // Eliminar relaciones de todos
             foreach ($group as $m) {
                 $m->parallels()->detach();
                 $m->delete();
             }
 
-            // Eliminar archivo físico solo si no es un enlace
+            // Eliminar archivo físico solo si no es un enlace (si no existe, no fallar)
             if (!$this->isLinkMaterial($material->file_path)) {
-                Storage::disk('public')->delete($material->file_path);
+                try {
+                    if (Storage::disk('public')->exists($material->file_path)) {
+                        Storage::disk('public')->delete($material->file_path);
+                    }
+                } catch (\Throwable $e) {
+                    // No bloquear la eliminación del registro si el archivo ya no existe/falla el borrado físico.
+                }
             }
 
             return response()->json([
