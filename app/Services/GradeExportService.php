@@ -519,6 +519,8 @@ class GradeExportService
 
             $row++;
         }
+
+        $this->fillCentralizadorResumen($sheet, $n);
     }
 
     private function fillDetalleMateria(Worksheet $sheet, Subject $subject): void
@@ -591,6 +593,12 @@ class GradeExportService
         $theoryWeight = $subject->theory_weight ?? 0.3;
         $practiceWeight = $subject->practice_weight ?? 0.7;
 
+        $inscritos = count($this->students);
+        $aprobados = 0;
+        $reprobados = 0;
+        $abandono = 0;
+        $noSePresento = 0;
+
         foreach ($this->students as $index => $student) {
             $sheet->setCellValue('C'.$row, $index + 1);
             $sheet->setCellValue('D'.$row, $this->studentFullName($student));
@@ -626,7 +634,18 @@ class GradeExportService
             if ($effectiveFinal !== null && $recovery !== null && $effectiveFinal < self::NOTA_MINIMA) {
                 $effectiveFinal = (float) $recovery;
             }
-            $sheet->setCellValue('J'.$row, $this->observacionSubject($effectiveFinal));
+            $obs = $this->observacionSubject($effectiveFinal);
+            $sheet->setCellValue('J'.$row, $obs);
+
+            if ($obs === 'APROBADO') {
+                $aprobados++;
+            } elseif ($obs === 'REPROBADO') {
+                $reprobados++;
+            } elseif ($obs === 'Abandono') {
+                $abandono++;
+            } else {
+                $noSePresento++;
+            }
 
             // Apply data row styles (black font, no bold, Arial)
             $dataCols = ['C', 'D', 'F', 'G', 'H', 'I', 'J'];
@@ -643,6 +662,124 @@ class GradeExportService
             $sheet->getStyle('J'.$row)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_JUSTIFY);
 
             $row++;
+        }
+
+        $this->fillDetalleResumen($sheet, $nStudents, $inscritos, $aprobados, $reprobados, $abandono, $noSePresento);
+    }
+
+    private function fillCentralizadorResumen(Worksheet $sheet, int $inscritos): void
+    {
+        $aprobados = 0;
+        $reprobados = 0;
+        $abandonos = 0;
+
+        foreach ($this->students as $student) {
+            $grades = [];
+            $hasAny = false;
+            foreach ($this->subjects as $subject) {
+                $g = $this->displayGrade($student->id, $subject->id);
+                if ($g !== null) {
+                    $hasAny = true;
+                    $grades[] = $g;
+                }
+            }
+            if (! $hasAny || count($grades) === 0) {
+                $abandonos++;
+                continue;
+            }
+            $avg = array_sum($grades) / count($grades);
+            if ($avg >= self::NOTA_MINIMA) {
+                $aprobados++;
+            } else {
+                $reprobados++;
+            }
+        }
+
+        // El resumen está fijo en la plantilla (filas 54-57). Si se insertaron filas, se desplaza.
+        $offset = max(0, (self::CENTRAL_FIRST_DATA_ROW + $inscritos - 1) - self::CENTRAL_LAST_DATA_ROW);
+        $rIns = 54 + $offset;
+        $rApr = 55 + $offset;
+        $rRep = 56 + $offset;
+        $rAba = 57 + $offset;
+
+        $sheet->setCellValue('D' . $rIns, 'ESTUDIANTES INSCRITOS');
+        $sheet->setCellValue('D' . $rApr, 'ESTUDIANTES APROBADOS');
+        $sheet->setCellValue('D' . $rRep, 'ESTUDIANTES REPROBADOS');
+        $sheet->setCellValue('D' . $rAba, 'ABANDONO');
+
+        $sheet->setCellValue('G' . $rIns, $inscritos);
+        $sheet->setCellValue('G' . $rApr, $aprobados);
+        $sheet->setCellValue('G' . $rRep, $reprobados);
+        $sheet->setCellValue('G' . $rAba, $abandonos);
+
+        $pct = function (int $n) use ($inscritos): string {
+            if ($inscritos <= 0) {
+                return '0%';
+            }
+            $value = round(($n * 100) / $inscritos, 2);
+            $formatted = rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.');
+            return $formatted . '%';
+        };
+
+        $sheet->setCellValue('H' . $rIns, $pct($inscritos));
+        $sheet->setCellValue('H' . $rApr, $pct($aprobados));
+        $sheet->setCellValue('H' . $rRep, $pct($reprobados));
+        $sheet->setCellValue('H' . $rAba, $pct($abandonos));
+
+        foreach ([$rIns, $rApr, $rRep, $rAba] as $r) {
+            $sheet->getStyle('D' . $r)->getFont()->setName('Calibri')->setSize(11)->setBold(true)->setColor(new Color('000000'));
+            $sheet->getStyle('G' . $r)->getFont()->setName('Calibri')->setSize(11)->setColor(new Color('000000'));
+            $sheet->getStyle('H' . $r)->getFont()->setName('Calibri')->setSize(11)->setColor(new Color('000000'));
+            $sheet->getStyle('G' . $r)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle('H' . $r)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        }
+    }
+
+    private function fillDetalleResumen(Worksheet $sheet, int $studentRows, int $inscritos, int $aprobados, int $reprobados, int $abandonos, int $noSePresento): void
+    {
+        // El resumen está en la plantilla debajo de la última fila de datos (47 => 50..55).
+        // Si se insertaron filas extras, desplazamos el resumen.
+        $offset = max(0, (self::DETAIL_FIRST_DATA_ROW + $studentRows - 1) - self::DETAIL_LAST_DATA_ROW);
+        $base = 50 + $offset;
+
+        $rows = [
+            [$base + 1, 'Inscritos', $inscritos],
+            [$base + 2, 'Aprobados', $aprobados],
+            [$base + 3, 'Reprobados', $reprobados],
+            [$base + 4, 'Abandono', $abandonos],
+            [$base + 5, 'No Se Presento', $noSePresento],
+        ];
+
+        $sheet->setCellValue('G' . $base, 'RESUMEN');
+        $sheet->setCellValue('I' . $base, 'TOTAL');
+        $sheet->setCellValue('J' . $base, 'PORCENTAJE');
+
+        foreach ([$base] as $r) {
+            foreach (['G', 'I', 'J'] as $col) {
+                $sheet->getStyle($col . $r)->getFont()->setBold(true)->setName('Arial')->setSize(10);
+                $sheet->getStyle($col . $r)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            }
+        }
+
+        $pct = function (int $n) use ($inscritos): string {
+            if ($inscritos <= 0) {
+                return '0%';
+            }
+            $value = round(($n * 100) / $inscritos, 2);
+            $formatted = rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.');
+            return $formatted . '%';
+        };
+
+        foreach ($rows as [$r, $label, $count]) {
+            $sheet->setCellValue('G' . $r, $label);
+            $sheet->setCellValue('I' . $r, $count);
+            $sheet->setCellValue('J' . $r, $pct($count));
+
+            $sheet->getStyle('G' . $r)->getFont()->setName('Arial')->setSize(10)->setBold(true)->setColor(new Color('000000'));
+            $sheet->getStyle('I' . $r)->getFont()->setName('Arial')->setSize(10)->setColor(new Color('000000'));
+            $sheet->getStyle('J' . $r)->getFont()->setName('Arial')->setSize(10)->setColor(new Color('000000'));
+            $sheet->getStyle('I' . $r)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle('J' . $r)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
         }
     }
 
