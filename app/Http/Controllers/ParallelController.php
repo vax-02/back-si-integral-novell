@@ -189,34 +189,81 @@ class ParallelController extends Controller
             $course = Course::with('career')->findOrFail($parallel->course_id);
             $career = $course->career;
 
-            $students = StudentParallel::where('parallel_id', $parallel->id)
+            $subjects = \App\Models\Subject::where('career_id', $course->career_id)
+                ->where('level', $course->level)
+                ->orderBy('name')
+                ->get(['id', 'name', 'sigla', 'level']);
+
+            $studentParallels = StudentParallel::where('parallel_id', $parallel->id)
                 ->where('status', true)
                 ->with('student.user')
-                ->get()
-                ->map(function ($sp) use ($career) {
-                    $student = $sp->student;
+                ->get();
 
-                    // Evaluar si puede avanzar
-                    $studentController = new \App\Http\Controllers\StudentController();
-                    $reflection = new \ReflectionClass($studentController);
-                    $method = $reflection->getMethod('evaluateAdvance');
-                    $method->setAccessible(true);
-                    $evaluation = $method->invoke($studentController, $student, $career);
+            $studentIds = $studentParallels->pluck('student_id')->filter()->values();
+
+            $qualifications = \App\Models\Qualification::whereIn('student_id', $studentIds)
+                ->whereIn('subject_id', $subjects->pluck('id'))
+                ->get()
+                ->groupBy('student_id');
+
+            $students = $studentParallels
+                ->map(function ($sp) use ($career, $subjects, $qualifications) {
+                    $student = $sp->student;
+                    $user = $student?->user;
+
+                    $studentQuals = $qualifications->get($student->id, collect())->keyBy('subject_id');
+
+                    $subjectGrades = $subjects->map(function ($subject) use ($studentQuals) {
+                        $q = $studentQuals->get($subject->id);
+                        $final = $q?->final_grade;
+                        $recovery = $q?->recovery_grade;
+                        $hasAnyGrade = $final !== null || $recovery !== null;
+                        $published = (bool) ($q?->published ?? false);
+
+                        // Nota a mostrar: si hay recuperación usarla como referencia final visible, si no la final
+                        $displayGrade = $recovery !== null ? $recovery : $final;
+
+                        return [
+                            'subject_id' => $subject->id,
+                            'sigla' => $subject->sigla,
+                            'name' => $subject->name,
+                            'final_grade' => $final,
+                            'recovery_grade' => $recovery,
+                            'display_grade' => $displayGrade,
+                            'published' => $published,
+                            'has_grade' => $hasAnyGrade,
+                            'missing_publish' => $hasAnyGrade && !$published,
+                        ];
+                    })->values();
+
+                    $missingPublishCount = $subjectGrades->where('missing_publish', true)->count();
+                    $missingGradeCount = $subjectGrades->where('has_grade', false)->count();
 
                     return [
                         'id'           => $student->id,
-                        'name'         => trim(($student->user->name ?? '') . ' ' . ($student->user->first_lastname ?? '') . ' ' . ($student->user->second_lastname ?? '')),
-                        'ci'           => $student->user->ci ?? '—',
-                        'email'        => $student->user->email ?? '—',
-                        'cellphone'    => $student->user->cellphone ?? '—',
-                        'status'       => $student->user->status ?? 0,
-                        'can_advance'  => $evaluation['can_advance'] ?? true,
-                        'block_reasons' => $evaluation['block_reasons'] ?? [],
+                        'name'         => trim(($user?->name ?? '') . ' ' . ($user?->first_lastname ?? '') . ' ' . ($user?->second_lastname ?? '')),
+                        'can_advance'  => false, // no usado en esta vista
+                        'block_reasons' => [],
+                        'subjects'     => $subjectGrades,
+                        'missing_publish_count' => $missingPublishCount,
+                        'missing_grade_count' => $missingGradeCount,
+                        'has_pending_publish' => $missingPublishCount > 0,
                     ];
-                });
+                })
+                ->sortBy(function ($s) {
+                    return mb_strtolower($s['name']);
+                })
+                ->values();
 
             return response()->json([
                 'parallel' => $parallel->only(['id', 'paralelo', 'turno', 'limit']),
+                'course' => [
+                    'id' => $course->id,
+                    'name' => $course->name,
+                    'level' => $course->level,
+                    'career_name' => $career?->name,
+                ],
+                'subjects' => $subjects,
                 'students' => $students,
                 'total'    => $students->count(),
             ]);
