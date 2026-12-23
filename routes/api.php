@@ -43,6 +43,8 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
 
     // Descarga de materiales compartida por Admin, Docente y Estudiante
     Route::get('materials/{material}/download', [MaterialController::class, 'download']);
+    // Eliminación de materiales (autorización real en controlador: admin o docente dueño)
+    Route::delete('materials/{id}', [MaterialController::class, 'destroy']);
 });
 
 // Rutas compartidas entre Administrador y Secretaria con URIs estáticas.
@@ -103,6 +105,7 @@ Route::middleware(['auth:sanctum', 'active.user', 'role:1'])->group(function () 
     Route::put('careers/{career}/subjects/{subject}', [CareerController::class, 'updateSubject']);
     Route::delete('careers/{career}/subjects/{subject}', [CareerController::class, 'deleteSubject']);
     Route::get('dashboard', [DashboardController::class, 'index']);
+    Route::get('dashboard/publication-summary', [DashboardController::class, 'publicationSummary']);
     Route::put('parallels/{parallel}/toggle-status', [ParallelController::class, 'toggleStatus']);
     Route::get('parallels/{parallel}/materials', [MaterialController::class, 'materialsByParallel']);
     Route::get('parallels/{parallel}/students', [ParallelController::class, 'students']);
@@ -124,6 +127,7 @@ Route::middleware(['auth:sanctum', 'active.user', 'role:1'])->group(function () 
 
     Route::post('student-careers', [StudentController::class, 'addCareer']);
     Route::post('students/{student}/withdraw/{career}', [StudentController::class, 'withdraw']);
+    Route::post('students/{student}/preview-reinstate/{career}', [StudentController::class, 'previewReinstate']);
     Route::post('students/{student}/reinstate/{career}', [StudentController::class, 'reinstate']);
     Route::put('students/{student}/parallel', [StudentController::class, 'updateParallel']);
     Route::put('students/{student}/toggle-status', [StudentController::class, 'toggleStatus']);
@@ -214,7 +218,9 @@ Route::middleware(['auth:sanctum', 'active.user', 'role:3'])->group(function () 
     Route::post('materials', [MaterialController::class, 'store']);
     Route::put('materials/{id}', [MaterialController::class, 'update']);
     Route::delete('materials/{id}', [MaterialController::class, 'destroy']);
+});
 
+Route::middleware(['auth:sanctum', 'active.user', 'role:2,3'])->group(function () {
     Route::get('attendance/my-attendance', [AttendanceController::class, 'myAttendance']);
 });
 
