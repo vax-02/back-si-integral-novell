@@ -263,20 +263,28 @@ class ParallelController extends Controller
                     $missingGradeCount = $subjectGrades->where('has_grade', false)->where('is_falta', false)->count();
                     $faltaCount = $subjectGrades->where('is_falta', true)->count();
 
+                    $paternal = trim((string) ($user?->first_lastname ?? ''));
+                    $maternal = trim((string) ($user?->second_lastname ?? ''));
+                    $names = trim((string) ($user?->name ?? ''));
+                    $fullName = trim(implode(' ', array_filter([$paternal, $maternal, $names])));
+
                     return [
-                        'id'           => $student->id,
-                        'name'         => trim(($user?->name ?? '') . ' ' . ($user?->first_lastname ?? '') . ' ' . ($user?->second_lastname ?? '')),
-                        'can_advance'  => false, // no usado en esta vista
-                        'block_reasons' => [],
-                        'subjects'     => $subjectGrades,
+                        'id'              => $student->id,
+                        'name'            => $fullName,
+                        'first_lastname'  => $paternal,
+                        'second_lastname' => $maternal,
+                        'names'           => $names,
+                        'can_advance'     => false, // no usado en esta vista
+                        'block_reasons'   => [],
+                        'subjects'        => $subjectGrades,
                         'missing_publish_count' => $missingPublishCount,
-                        'missing_grade_count' => $missingGradeCount,
-                        'falta_count' => $faltaCount,
-                        'has_pending_publish' => $missingPublishCount > 0,
+                        'missing_grade_count'   => $missingGradeCount,
+                        'falta_count'           => $faltaCount,
+                        'has_pending_publish'   => $missingPublishCount > 0,
                     ];
                 })
                 ->sortBy(function ($s) {
-                    return mb_strtolower($s['name']);
+                    return mb_strtolower(trim(($s['first_lastname'] ?? '') . ' ' . ($s['second_lastname'] ?? '') . ' ' . ($s['names'] ?? '')));
                 })
                 ->values();
 
