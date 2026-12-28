@@ -1260,9 +1260,75 @@ class StudentController extends Controller
         }
     }
 
+    public function assignParallel(Request $request, Student $student)
+    {
+        $validated = $request->validate([
+            'career_id' => ['required', 'exists:careers,id'],
+            'parallel_id' => ['required', 'exists:parallels,id'],
+        ]);
+
+        DB::beginTransaction();
+        try {
+            $careerId = (int) $validated['career_id'];
+
+            $studentCareer = StudentCareer::where('student_id', $student->id)
+                ->where('career_id', $careerId)
+                ->first();
+            if (!$studentCareer) {
+                return response()->json(['error' => 'El estudiante no está inscrito en esta carrera.'], 422);
+            }
+            if ($studentCareer->status !== 'Activo') {
+                return response()->json(['error' => 'La carrera del estudiante no está activa.'], 422);
+            }
+
+            $exists = StudentParallel::where('student_id', $student->id)
+                ->where('parallel_id', $validated['parallel_id'])
+                ->where('status', true)->exists();
+
+            if ($exists) {
+                return response()->json([
+                    'message' => 'El estudiante ya se encuentra asignado a este paralelo.'
+                ], 409);
+            }
+
+            $parallel = Parallel::with('course')->findOrFail($validated['parallel_id']);
+            $this->assertParallelAvailableForCareer($parallel, $careerId, null, $student->id);
+
+            // Desactivar solo paralelos activos del MISMO nivel/carrera (no otros niveles)
+            StudentParallel::where('student_id', $student->id)
+                ->where('status', true)
+                ->whereHas('parallel.course', function ($query) use ($careerId, $parallel) {
+                    $query->where('career_id', $careerId)
+                          ->where('level', $parallel->course?->level);
+                })
+                ->update(['status' => false]);
+
+            StudentParallel::create([
+                'student_id' => $student->id,
+                'parallel_id' => $parallel->id,
+                'status' => true,
+            ]);
+            DB::commit();
+            return response()->json([
+                'message' => 'Paralelo asignado correctamente.'
+            ]);
+        } catch (Exception $e) {
+            DB::rollBack();
+            return response()->json([
+                'error' => 'Error al asignar paralelo: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
     /**
-     * Avanzar de nivel: evalúa materias del nivel actual, asigna las del siguiente
-     * según pre-requisitos y mueve al estudiante al nuevo paralelo.
+     * Avanzar de nivel / consolidar cierre de nivel.
+     * Evalúa materias (notas publicadas), consolida estados y aplica el caso:
+     * - Caso 1A: aprueba todo y nivel < final -> avanza a paralelo del siguiente nivel.
+     * - Caso 1B/4A: aprueba todo y último nivel -> egresa (quita paralelo).
+     * - Caso 2A: reprueba todo y nivel == 1 -> reinscribe, queda en mismo paralelo.
+     * - Caso 2B: reprueba todo y nivel > 1 -> reinscribe, quita paralelo (asignación manual).
+     * - Caso 3A/3B: mixto y nivel < final -> avanza con arrastre (lleva reprobadas + superiores posibles).
+     * - Caso 4B: último nivel con reprobadas -> reinscribe faltantes, quita paralelo (asignación manual).
      */
     public function advanceLevel(Request $request, Student $student)
     {
@@ -1274,7 +1340,7 @@ class StudentController extends Controller
 
         $validated = $request->validate([
             'career_id' => ['required', 'exists:careers,id'],
-            'parallel_id' => ['required', 'exists:parallels,id'],
+            'parallel_id' => ['nullable', 'exists:parallels,id'],
             'max_subjects' => ['nullable', 'integer', 'min:1', 'max:20'],
         ]);
 
@@ -1294,27 +1360,124 @@ class StudentController extends Controller
                 ], 422);
             }
 
-            if ($evaluation['is_last_level']) {
+            $blockReasons = $evaluation['block_reasons'] ?? [];
+            $hardBlocks = collect($blockReasons)->filter(function ($r) {
+                $status = $r['status'] ?? '';
+                return $status === 'No inscrito' || $status === 'Sin calificación';
+            })->values()->all();
+
+            if (!empty($hardBlocks)) {
                 DB::rollBack();
+                $details = collect($hardBlocks)->pluck('sigla')->implode(', ');
                 return response()->json([
-                    'message' => 'El estudiante ya cursa el último nivel de la carrera.'
+                    'message' => 'No se puede consolidar: faltan calificaciones publicadas o inscripción en materias: ' . $details,
+                    'can_advance' => false,
+                    'block_reasons' => $hardBlocks,
                 ], 422);
             }
 
-            if (empty($evaluation['can_advance'])) {
-                DB::rollBack();
-                $reasons = $evaluation['block_reasons'] ?? [];
-                $details = collect($reasons)->pluck('sigla')->implode(', ');
+            $isLastLevel = (bool) ($evaluation['is_last_level'] ?? false);
+            $allFailed = (bool) ($evaluation['all_failed'] ?? false);
+            $hasArrastre = (bool) ($evaluation['arrastre'] ?? false);
+            $currentLevel = (int) $evaluation['current_level'];
+            $careerType = (int) $career->type; // 1=anual,2=semestral
+
+            $deactivateCurrentParallel = function () use ($student, $validated) {
+                StudentParallel::where('student_id', $student->id)
+                    ->whereHas('parallel.course', function ($query) use ($validated) {
+                        $query->where('career_id', $validated['career_id']);
+                    })
+                    ->where('status', true)
+                    ->update(['status' => false]);
+            };
+
+            // Caso 1B/4A: último nivel, todo aprobado -> egresa (quita paralelo)
+            if ($isLastLevel && !$allFailed && !$hasArrastre) {
+                $deactivateCurrentParallel();
+                $studentCareer = StudentCareer::where('student_id', $student->id)
+                    ->where('career_id', $career->id)
+                    ->first();
+                if ($studentCareer) {
+                    $studentCareer->update(['status' => 'Egresado']);
+                }
+                DB::commit();
                 return response()->json([
-                    'message' => 'El estudiante no puede avanzar. Materias bloqueadas: ' . $details,
-                    'can_advance' => false,
-                    'block_reasons' => $reasons,
+                    'message' => 'Egreso consolidado: aprobó todas las materias del último nivel. Se quitó el paralelo activo.',
+                    'outcome' => 'graduated',
+                    'current_level' => $currentLevel,
+                    'new_level' => null,
+                    'approved' => $evaluation['approved'],
+                    'repeated' => $evaluation['repeated'],
+                    'pending' => $evaluation['pending'],
+                    'assigned' => $evaluation['assigned'],
+                    'missing_by_prerequisite' => $evaluation['missing_by_prerequisite'],
+                    'parallel' => null,
                 ]);
             }
 
-            // Validar que el paralelo destino pertenezca al curso del siguiente nivel
-            $newParallel = Parallel::with('course')
-                ->findOrFail($validated['parallel_id']);
+            // Caso 4B: último nivel con reprobadas (parcial o total) -> reinscribe faltantes y quita paralelo
+            if ($isLastLevel && ($allFailed || $hasArrastre)) {
+                $deactivateCurrentParallel();
+                DB::commit();
+                return response()->json([
+                    'message' => 'Último nivel con materias pendientes/reprobadas: se reinscribieron las materias faltantes y se quitó el paralelo activo. Asignación manual.',
+                    'outcome' => 'last_level_repeat_manual',
+                    'current_level' => $currentLevel,
+                    'new_level' => null,
+                    'approved' => $evaluation['approved'],
+                    'repeated' => $evaluation['repeated'],
+                    'pending' => $evaluation['pending'],
+                    'assigned' => $evaluation['assigned'],
+                    'missing_by_prerequisite' => $evaluation['missing_by_prerequisite'],
+                    'parallel' => null,
+                ]);
+            }
+
+            // Caso 2A: reprueba todo y nivel == 1 -> queda en mismo paralelo, materias reinscritas
+            if ($allFailed && $currentLevel === 1) {
+                DB::commit();
+                $current = $evaluation['current_parallel'] ?? null;
+                return response()->json([
+                    'message' => 'Reprobó todas las materias del nivel 1: se reinscribieron las materias y permanece en el mismo paralelo.',
+                    'outcome' => 'repeat_same_parallel',
+                    'current_level' => $currentLevel,
+                    'new_level' => $currentLevel,
+                    'approved' => $evaluation['approved'],
+                    'repeated' => $evaluation['repeated'],
+                    'pending' => $evaluation['pending'],
+                    'assigned' => $evaluation['assigned'],
+                    'missing_by_prerequisite' => $evaluation['missing_by_prerequisite'],
+                    'parallel' => $current,
+                ]);
+            }
+
+            // Caso 2B: reprueba todo y nivel > 1 -> quita paralelo, materias reinscritas (manual)
+            if ($allFailed && $currentLevel > 1) {
+                $deactivateCurrentParallel();
+                DB::commit();
+                return response()->json([
+                    'message' => 'Reprobó todas las materias del nivel: se reinscribieron las materias y se quitó el paralelo activo. Asignación manual.',
+                    'outcome' => 'repeat_no_parallel',
+                    'current_level' => $currentLevel,
+                    'new_level' => null,
+                    'approved' => $evaluation['approved'],
+                    'repeated' => $evaluation['repeated'],
+                    'pending' => $evaluation['pending'],
+                    'assigned' => $evaluation['assigned'],
+                    'missing_by_prerequisite' => $evaluation['missing_by_prerequisite'],
+                    'parallel' => null,
+                ]);
+            }
+
+            // Caso 1A / Caso 3A/3B: avanza (con o sin arrastre) al siguiente nivel
+            if (empty($validated['parallel_id'])) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Debe seleccionar el paralelo destino del siguiente nivel.',
+                ], 422);
+            }
+
+            $newParallel = Parallel::with('course')->findOrFail($validated['parallel_id']);
 
             if ($newParallel->course->career_id != $validated['career_id']) {
                 DB::rollBack();
@@ -1323,14 +1486,13 @@ class StudentController extends Controller
                 ], 422);
             }
 
-            if ((int) $newParallel->course->level !== $evaluation['new_level']) {
+            if ((int) $newParallel->course->level !== (int) $evaluation['new_level']) {
                 DB::rollBack();
                 return response()->json([
                     'message' => 'El paralelo seleccionado no corresponde al siguiente nivel (nivel ' . $evaluation['new_level'] . ').'
                 ], 422);
             }
 
-            // Evitar duplicar el paralelo activo destino
             $existsActive = StudentParallel::where('student_id', $student->id)
                 ->where('parallel_id', $validated['parallel_id'])
                 ->where('status', true)
@@ -1343,13 +1505,10 @@ class StudentController extends Controller
                 ], 409);
             }
 
-            // Validar cupo del paralelo destino
             $destStudentsCount = StudentParallel::where('parallel_id', $validated['parallel_id'])
                 ->where('status', true)
                 ->count();
-
             $available = (int) $newParallel->limit - $destStudentsCount;
-
             if ($available <= 0) {
                 DB::rollBack();
                 return response()->json([
@@ -1357,13 +1516,7 @@ class StudentController extends Controller
                 ], 422);
             }
 
-            // Mover al estudiante al paralelo del siguiente nivel
-            StudentParallel::where('student_id', $student->id)
-                ->whereHas('parallel.course', function ($query) use ($validated) {
-                    $query->where('career_id', $validated['career_id']);
-                })
-                ->where('status', true)
-                ->update(['status' => false]);
+            $deactivateCurrentParallel();
 
             $studentParallel = StudentParallel::create([
                 'student_id' => $student->id,
@@ -1373,9 +1526,15 @@ class StudentController extends Controller
 
             DB::commit();
 
+            $outcome = $hasArrastre ? 'advanced_with_arrastre' : 'advanced';
+            $msg = $hasArrastre
+                ? 'Nivel avanzado con arrastre: se movió al siguiente nivel y se reinscribieron las materias reprobadas.'
+                : 'Nivel avanzado correctamente.';
+
             return response()->json([
-                'message' => 'Nivel avanzado correctamente.',
-                'current_level' => $evaluation['current_level'],
+                'message' => $msg,
+                'outcome' => $outcome,
+                'current_level' => $currentLevel,
                 'new_level' => $evaluation['new_level'],
                 'approved' => $evaluation['approved'],
                 'repeated' => $evaluation['repeated'],
@@ -1774,9 +1933,14 @@ class StudentController extends Controller
                 'total_levels' => $preview['total_levels'],
                 'is_last_level' => $preview['is_last_level'],
                 'can_advance' => $preview['can_advance'],
+                'all_failed' => $preview['all_failed'] ?? false,
+                'arrastre' => $preview['arrastre'] ?? false,
+                'arrastre_subjects' => $preview['arrastre_subjects'] ?? [],
+                'arrastre_count' => $preview['arrastre_count'] ?? 0,
                 'block_reasons' => $preview['block_reasons'],
                 'approved' => $preview['approved'],
                 'repeated' => $preview['repeated'],
+                'pending' => $preview['pending'] ?? [],
                 'assigned' => $preview['assigned'],
                 'missing_by_prerequisite' => $preview['missing_by_prerequisite'],
                 'available_parallels' => $availableParallels,
@@ -1832,7 +1996,7 @@ class StudentController extends Controller
                 ], 422);
             }
 
-            // Finalizar estados de materias del nivel actual (Aprobado/Reprobado) y validar que no tenga bloqueos
+            // Finalizar estados de materias del nivel actual (Aprobado/Reprobado)
             $evaluation = $this->evaluateAdvance($student, $career, true);
             if (empty($evaluation['has_active_parallel'])) {
                 DB::rollBack();
@@ -1840,23 +2004,25 @@ class StudentController extends Controller
                     'message' => 'El estudiante no tiene un paralelo activo en esta carrera.'
                 ], 422);
             }
-            if (empty($evaluation['can_advance'])) {
+
+            $blockReasons = $evaluation['block_reasons'] ?? [];
+            $hardBlocks = collect($blockReasons)->filter(function ($r) {
+                $status = $r['status'] ?? '';
+                return $status === 'No inscrito' || $status === 'Sin calificación';
+            })->values()->all();
+            if (!empty($hardBlocks)) {
                 DB::rollBack();
-                $reasons = $evaluation['block_reasons'] ?? [];
-                $details = collect($reasons)->pluck('sigla')->implode(', ');
+                $details = collect($hardBlocks)->pluck('sigla')->implode(', ');
                 return response()->json([
-                    'message' => 'El estudiante no puede egresar. Materias pendientes/reprobadas: ' . $details,
-                    'block_reasons' => $reasons,
+                    'message' => 'No se puede consolidar: faltan calificaciones publicadas o inscripción en materias: ' . $details,
+                    'block_reasons' => $hardBlocks,
                 ], 422);
             }
 
-            $studentCareer = StudentCareer::where('student_id', $student->id)
-                ->where('career_id', $career->id)
-                ->firstOrFail();
+            $allFailed = (bool) ($evaluation['all_failed'] ?? false);
+            $hasArrastre = (bool) ($evaluation['arrastre'] ?? false);
 
-            $studentCareer->update(['status' => 'Egresado']);
-
-            // Liberar cupo: desactivar paralelos activos de esa carrera (el paralelo queda vacío para ese estudiante)
+            // Liberar cupo: desactivar paralelos activos de esa carrera
             StudentParallel::where('student_id', $student->id)
                 ->whereHas('parallel.course', function ($query) use ($career) {
                     $query->where('career_id', $career->id);
@@ -1864,11 +2030,32 @@ class StudentController extends Controller
                 ->where('status', true)
                 ->update(['status' => false]);
 
-            DB::commit();
+            $studentCareer = StudentCareer::where('student_id', $student->id)
+                ->where('career_id', $career->id)
+                ->firstOrFail();
 
+            // Caso 4A: aprueba todo => egresa. Caso 4B: hay reprobadas => queda sin paralelo, reinscritas para asignación manual.
+            if (!$allFailed && !$hasArrastre) {
+                $studentCareer->update(['status' => 'Egresado']);
+                DB::commit();
+                return response()->json([
+                    'message' => 'Estudiante egresado correctamente.',
+                    'outcome' => 'graduated',
+                    'status' => 'Egresado',
+                    'evaluation' => [
+                        'approved' => $evaluation['approved'] ?? [],
+                        'repeated' => $evaluation['repeated'] ?? [],
+                        'pending' => $evaluation['pending'] ?? [],
+                    ],
+                ]);
+            }
+
+            // Caso 4B: último nivel con reprobadas/parciales
+            DB::commit();
             return response()->json([
-                'message' => 'Estudiante egresado correctamente.',
-                'status' => 'Egresado',
+                'message' => 'Último nivel con materias pendientes/reprobadas: se reinscribieron las materias faltantes y se quitó el paralelo activo. Asignación manual.',
+                'outcome' => 'last_level_repeat_manual',
+                'status' => $studentCareer->status,
                 'evaluation' => [
                     'approved' => $evaluation['approved'] ?? [],
                     'repeated' => $evaluation['repeated'] ?? [],
@@ -2711,9 +2898,13 @@ class StudentController extends Controller
         // Si hay arrastres (materias reprobadas), primero se llevan TODAS las arrastres y
         // solo se agregan materias del siguiente nivel si hay espacio dentro del límite.
         $arrastreCount = count($repeated);
+        $currentLevelIds = $careerSubjects->where('level', $currentLevel)->pluck('id');
+        $allCurrentFailed = $currentLevelIds->count() > 0
+            && $currentLevelIds->every(fn($id) => collect($repeated)->contains(fn($r) => (int)$r['id'] === (int)$id));
         $maxNextLevelSubjects = $arrastreCount > 0 ? max(0, ((int)$maxSubjects) - $arrastreCount) : (int)$maxSubjects;
         $assignedCount = 0;
-        if (!$isLastLevel) {
+        // No asignar siguiente nivel si reprobó TODO el nivel actual (caso 2) o si es último nivel.
+        if (!$isLastLevel && !$allCurrentFailed) {
             $nextLevelSubjects = $careerSubjects
                 ->where('level', $newLevel)
                 ->sortBy('name');
@@ -2825,7 +3016,14 @@ class StudentController extends Controller
                 $pr = $careerSubjects->firstWhere('id', $cs->subject_id);
                 $prereqInfo = $pr?->sigla ?? $pr?->name;
             }
-            if (!$ss) {
+            if (!$ss || $ss->status === 'Falta') {
+                // Materia no registrada en la gestión / Falta: no es "sin calificación", pero impide egreso.
+                if (!$ss && $commit) {
+                    StudentSubject::firstOrCreate(
+                        ['student_id' => $student->id, 'subject_id' => $cs->id],
+                        ['status' => 'Falta', 'gestion' => (int) date('Y')]
+                    );
+                }
                 $canAdvance = false;
                 $reason = [
                     'id' => $cs->id,
@@ -2833,11 +3031,11 @@ class StudentController extends Controller
                     'name' => $cs->name,
                     'level' => $cs->level,
                     'subject_sigla' => $prereqInfo,
-                    'status' => 'No inscrito',
-                    'reason' => 'La materia no está inscrita',
+                    'status' => 'Falta',
+                    'reason' => 'Materia no registrada en la gestión (Falta)',
                     'final_grade' => null,
                     'recovery_grade' => null,
-                    'observation' => 'No inscrito',
+                    'observation' => 'Falta',
                 ];
                 $blockReasons[] = $reason;
                 $hardBlockReasons[] = $reason;

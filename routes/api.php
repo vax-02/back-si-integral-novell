@@ -130,6 +130,7 @@ Route::middleware(['auth:sanctum', 'active.user', 'role:1'])->group(function () 
     Route::post('students/{student}/preview-reinstate/{career}', [StudentController::class, 'previewReinstate']);
     Route::post('students/{student}/reinstate/{career}', [StudentController::class, 'reinstate']);
     Route::put('students/{student}/parallel', [StudentController::class, 'updateParallel']);
+    Route::post('students/{student}/parallel', [StudentController::class, 'assignParallel']);
     Route::put('students/{student}/toggle-status', [StudentController::class, 'toggleStatus']);
     Route::post('students/{student}/advance-level', [StudentController::class, 'advanceLevel']);
     Route::post('students/{student}/preview-advance', [StudentController::class, 'previewAdvanceLevel']);
