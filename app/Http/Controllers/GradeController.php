@@ -318,11 +318,55 @@ class GradeController extends Controller
             $query = Qualification::where('subject_id', $request->subject_id)
                 ->where('parallel_id', $request->parallel_id);
             $this->applyGestionFilter($query, $year);
-            $qualifications = $query->get();
+            $qualifications = $query->with('details')->get();
 
             if ($qualifications->isEmpty()) {
                 DB::rollBack();
                 return response()->json(['error' => 'No hay calificaciones para publicar en la gestión ' . $year . '.'], 422);
+            }
+
+            // Validar que no existan estudiantes con notas en blanco
+            $studentIds = \App\Models\StudentParallel::where('parallel_id', $request->parallel_id)
+                ->where('status', true)
+                ->pluck('student_id');
+
+            $approvedStudentIds = \App\Models\StudentSubject::whereIn('student_id', $studentIds)
+                ->where('subject_id', $request->subject_id)
+                ->where('status', 'Aprobado')
+                ->pluck('student_id')
+                ->unique();
+
+            $expectedStudentIds = \App\Models\Student::whereIn('id', $studentIds)
+                ->whereHas('user', function ($q) { $q->where('status', 1); })
+                ->whereNotIn('id', $approvedStudentIds)
+                ->pluck('id');
+
+            $columns = \App\Models\EvaluationColumn::where('subject_id', $request->subject_id)
+                ->where('parallel_id', $request->parallel_id)
+                ->pluck('id');
+
+            if ($columns->isNotEmpty() && $expectedStudentIds->isNotEmpty()) {
+                $qualsByStudent = $qualifications->keyBy('student_id');
+                foreach ($expectedStudentIds as $studentId) {
+                    $qual = $qualsByStudent->get($studentId);
+                    if (!$qual) {
+                        DB::rollBack();
+                        return response()->json(['error' => 'Hay estudiantes con notas en blanco. Debe completar los registros antes de publicar.'], 422);
+                    }
+
+                    $gradedColumns = $qual->details
+                        ->whereIn('evaluation_column_id', $columns)
+                        ->filter(function ($detail) {
+                            return $detail->grade !== null && $detail->grade !== '';
+                        })
+                        ->pluck('evaluation_column_id')
+                        ->unique();
+
+                    if ($gradedColumns->count() < $columns->count()) {
+                        DB::rollBack();
+                        return response()->json(['error' => 'Hay estudiantes con notas en blanco. Debe completar los registros antes de publicar.'], 422);
+                    }
+                }
             }
 
             Qualification::whereIn('id', $qualifications->pluck('id'))->update(['published' => true]);
