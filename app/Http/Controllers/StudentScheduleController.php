@@ -33,19 +33,19 @@ class StudentScheduleController extends Controller
 
             if ($studentParallels->isEmpty()) {
                 return response()->json([
-                    'message' => 'El estudiante no tiene paralelos asignados.',
+                    'message' => 'No te encuentras en ningún paralelo activo.',
+                    'parallels' => [],
                     'careers' => [],
                 ]);
             }
 
-            $careersData = [];
+            $parallelsData = [];
 
             foreach ($studentParallels as $sp) {
                 $parallel = $sp->parallel;
+                if (!$parallel) continue;
                 $course = $parallel->course;
-                $career = $course->career;
-
-                if (!$career) continue;
+                $career = $course?->career;
 
                 $schedules = Schedule::where('parallel_id', $parallel->id)
                     ->with('subject')
@@ -54,7 +54,6 @@ class StudentScheduleController extends Controller
                     ->get();
 
                 $scheduleData = $schedules->map(function ($schedule) use ($parallel) {
-                    // Buscar docente asignado a esta materia en este paralelo
                     $docenteAssignment = DocenteSubject::where('subject_id', $schedule->subject_id)
                         ->where('parallel_id', $parallel->id)
                         ->where('status', 1)
@@ -78,39 +77,25 @@ class StudentScheduleController extends Controller
                             ($docente->second_lastname ?? '')
                         ) : null,
                     ];
-                });
+                })->values();
 
-                // Buscar si ya tenemos esta carrera registrada
-                $existingIndex = null;
-                foreach ($careersData as $i => $c) {
-                    if ($c['id'] === $career->id) {
-                        $existingIndex = $i;
-                        break;
-                    }
-                }
-
-                $careerEntry = [
-                    'id' => $career->id,
-                    'name' => $career->name,
-                    'course_name' => $course->name,
-                    'course_level' => $course->level,
+                $parallelsData[] = [
+                    'parallel_id' => $parallel->id,
+                    'career_id' => $career?->id,
+                    'career_name' => $career?->name ?? 'Sin carrera',
+                    'course_name' => $course?->name,
+                    'course_level' => $course?->level,
                     'turno' => $parallel->turno,
                     'paralelo' => $parallel->paralelo,
+                    'label' => trim(($career?->name ?? 'Carrera') . ' - ' . ($course?->name ?? '') . ' ' . ($parallel->paralelo ?? '') . ' (' . ($parallel->turno ?? '') . ')'),
                     'schedules' => $scheduleData,
                 ];
-
-                if ($existingIndex !== null) {
-                    $careersData[$existingIndex]['schedules'] = array_merge(
-                        $careersData[$existingIndex]['schedules'],
-                        $scheduleData->toArray()
-                    );
-                } else {
-                    $careersData[] = $careerEntry;
-                }
             }
 
             return response()->json([
-                'careers' => $careersData,
+                'parallels' => $parallelsData,
+                // compat
+                'careers' => $parallelsData,
             ]);
 
         } catch (\Exception $e) {

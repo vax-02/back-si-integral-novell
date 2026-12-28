@@ -100,8 +100,22 @@ class StudentSubjectController extends Controller
 
             $subjects = $subjectsQuery->orderBy('level')->orderBy('sigla')->get();
 
+            $subjectIds = $subjects->pluck('id');
+
+            $publishedQuals = \App\Models\Qualification::where('student_id', $student->id)
+                ->whereIn('subject_id', $subjectIds)
+                ->where('published', true)
+                ->get()
+                ->groupBy('subject_id');
+
+            $unpublishedQuals = \App\Models\Qualification::where('student_id', $student->id)
+                ->whereIn('subject_id', $subjectIds)
+                ->where('published', false)
+                ->get()
+                ->groupBy('subject_id');
+
             // Para cada materia, buscar el docente asignado al paralelo del estudiante
-            $subjectsData = $subjects->map(function ($subject) use ($parallelIds) {
+            $subjectsData = $subjects->map(function ($subject) use ($parallelIds, $publishedQuals, $unpublishedQuals) {
                 // Buscar en la tabla pivote docente_subject
                 $pivot = DB::table('docente_subject')
                     ->where('subject_id', $subject->id)
@@ -118,7 +132,39 @@ class StudentSubjectController extends Controller
                     $paralelo = $parallel?->paralelo ?? '—';
                 }
 
+                $pub = $publishedQuals->get($subject->id, collect())->sortByDesc(function ($q) {
+                    $effective = $q->final_grade;
+                    if ($effective !== null && $q->recovery_grade !== null && (float) $effective < 61 && (float) $q->recovery_grade >= 51) {
+                        $effective = $q->recovery_grade;
+                    }
+                    return ($effective !== null && (float) $effective >= 61 ? 1000 : 0) + (float) ($effective ?? -1);
+                })->first();
+
+                $effective = null;
+                $final = null;
+                $published = false;
+                $hasUnpublished = $unpublishedQuals->has($subject->id);
+
+                if ($pub) {
+                    $published = true;
+                    $final = $pub->final_grade !== null ? (float) $pub->final_grade : null;
+                    $effective = $final;
+                    if ($effective !== null && $pub->recovery_grade !== null && (float) $effective < 61 && (float) $pub->recovery_grade >= 51) {
+                        $effective = (float) $pub->recovery_grade;
+                    }
+                }
+
+                $gradeStatus = 'Sin calificación';
+                if ($published && $effective !== null) {
+                    $gradeStatus = $effective >= 61 ? 'Aprobado' : 'Reprobado';
+                } elseif ($published && $effective === null) {
+                    $gradeStatus = 'Publicada';
+                } elseif ($hasUnpublished) {
+                    $gradeStatus = 'Falta publicar';
+                }
+
                 return [
+                    'subject_id' => $subject->id,
                     'sigla' => $subject->sigla,
                     'name' => $subject->name,
                     'level' => $subject->level,
@@ -128,6 +174,11 @@ class StudentSubjectController extends Controller
                         ($docente->user->first_lastname ?? '') . ' ' .
                         ($docente->user->second_lastname ?? '')
                     ) : 'Sin asignar',
+                    'final_grade' => $final,
+                    'effective_grade' => $effective,
+                    'grade_published' => $published,
+                    'has_unpublished_grade' => $hasUnpublished,
+                    'grade_status' => $gradeStatus,
                 ];
             });
 

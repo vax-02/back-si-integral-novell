@@ -38,8 +38,11 @@ class StudentPensumController extends Controller
 
             $careersData = [];
 
-            $finalGrades = Qualification::where('student_id', $student->id)
+            $publishedQualifications = Qualification::where('student_id', $student->id)
                 ->where('published', true)
+                ->get();
+
+            $finalGrades = $publishedQualifications
                 ->whereNotNull('final_grade')
                 ->pluck('final_grade', 'subject_id');
 
@@ -58,9 +61,15 @@ class StudentPensumController extends Controller
                 $duration = $career->duration;
                 $type = $career->type;
 
-                // Determinar etiquetas según tipo
-                // type 1 = Anual (niveles 1,2,3... = Primer Año, Segundo Año...)
-                // type 2 = Semestral (niveles 1,2,3... = Primer Semestre, Segundo Semestre...)
+                $studentSubjects = StudentSubject::where('student_id', $student->id)
+                    ->whereIn('subject_id', $subjects->pluck('id'))
+                    ->get()
+                    ->keyBy('subject_id');
+
+                $qualsBySubject = $publishedQualifications
+                    ->whereIn('subject_id', $subjects->pluck('id'))
+                    ->groupBy('subject_id');
+
                 $levelLabels = [];
                 $cantidadNiveles = (int)$type * (int)$duration;
                 for ($i = 1; $i <= $cantidadNiveles; $i++) {
@@ -72,30 +81,106 @@ class StudentPensumController extends Controller
                     }
                 }
 
-                // Agrupar materias por nivel
-                $grouped = $subjects->groupBy('level')->map(function ($items, $level) use ($student, $levelLabels, $finalGrades, $careerStatus) {
+                $grouped = $subjects->groupBy('level')->map(function ($items, $level) use ($studentSubjects, $qualsBySubject, $levelLabels, $careerStatus) {
                     return [
                         'level' => (int) $level,
                         'label' => $levelLabels[(int) $level] ?? 'Nivel ' . $level,
-                        'subjects' => $items->map(function ($subject) use ($student, $finalGrades, $careerStatus) {
-                            // Obtener estado desde student_subjects
-                            $studentSubject = StudentSubject::where('student_id', $student->id)
-                                ->where('subject_id', $subject->id)
-                                ->first();
+                        'subjects' => $items->map(function ($subject) use ($studentSubjects, $qualsBySubject, $careerStatus) {
+                            $ss = $studentSubjects->get($subject->id);
+                            $quals = $qualsBySubject->get($subject->id, collect());
+                            $bestQual = $quals->sortByDesc(function ($q) {
+                                $effective = $q->final_grade;
+                                if ($effective !== null && $q->recovery_grade !== null && (float) $effective < 61 && (float) $q->recovery_grade >= 51) {
+                                    $effective = $q->recovery_grade;
+                                }
+                                $approved = $effective !== null && (float) $effective >= 61;
+                                return ($approved ? 1000 : 0) + (float) ($effective ?? -1);
+                            })->first();
+
+                            $final = $bestQual?->final_grade;
+                            $recovery = $bestQual?->recovery_grade;
+                            $effective = $final;
+                            if ($effective !== null && $recovery !== null && (float) $effective < 61 && (float) $recovery >= 51) {
+                                $effective = $recovery;
+                            }
+
+                            $status = $careerStatus === 'Activo' ? ($ss?->status ?? 'Sin asignar') : 'Suspendido';
+                            $isApproved = $effective !== null && (float) $effective >= 61;
+                            $isFailed = $effective !== null && (float) $effective < 61;
+
+                            if ($careerStatus === 'Activo') {
+                                if ($status === 'Aprobado' || $isApproved) {
+                                    $status = 'Aprobado';
+                                } elseif ($isFailed) {
+                                    // Plan de estudios: reprobado se muestra como Falta y sin nota.
+                                    $status = 'Falta';
+                                    $final = null;
+                                    $recovery = null;
+                                    $effective = null;
+                                } elseif ($status !== 'Registrado') {
+                                    $status = $ss?->status ?? 'Sin asignar';
+                                }
+                            }
 
                             return [
                                 'sigla' => $subject->sigla,
                                 'name' => $subject->name,
                                 'prerequisite_sigla' => $subject->prerequisite?->sigla,
-                                // Si la carrera está dada de baja, las materias se muestran como historial.
-                                'status' => $careerStatus === 'Activo'
-                                    ? ($studentSubject?->status ?? 'Sin asignar')
-                                    : 'Suspendido',
-                                'final_grade' => $finalGrades->get($subject->id),
+                                'status' => $status,
+                                'final_grade' => $final !== null ? (float) $final : null,
+                                'effective_grade' => $effective !== null ? (float) $effective : null,
                             ];
                         }),
                     ];
                 })->values();
+
+                $trackingRows = collect();
+                foreach ($subjects as $subject) {
+                    $quals = $qualsBySubject->get($subject->id, collect());
+                    foreach ($quals as $q) {
+                        $final = $q->final_grade;
+                        $recovery = $q->recovery_grade;
+                        $effective = $final;
+                        $passedWithRecovery = false;
+                        if ($effective !== null && $recovery !== null && (float) $effective < 61 && (float) $recovery >= 51) {
+                            $effective = $recovery;
+                            $passedWithRecovery = true;
+                        }
+                        $obs = 'Sin nota';
+                        if ($effective !== null) {
+                            if ((float) $effective >= 61) {
+                                $obs = $passedWithRecovery ? 'Aprobado (recuperación)' : 'Aprobado';
+                            } else {
+                                $obs = 'Reprobado';
+                            }
+                        }
+
+                        $trackingRows->push([
+                            'sigla' => $subject->sigla,
+                            'name' => $subject->name,
+                            'level' => (int) $subject->level,
+                            'gestion' => (int) ($q->gestion ?: $q->created_at?->format('Y') ?: date('Y')),
+                            'final_grade' => $final !== null ? (float) $final : null,
+                            'recovery_grade' => $recovery !== null ? (float) $recovery : null,
+                            'effective_grade' => $effective !== null ? (float) $effective : null,
+                            'observation' => $obs,
+                        ]);
+                    }
+                }
+
+                $tracking = $trackingRows
+                    ->sortBy([['gestion', 'desc'], ['level', 'asc'], ['name', 'asc']])
+                    ->groupBy('gestion')
+                    ->map(function ($rows, $gestion) {
+                        $items = $rows->values();
+                        return [
+                            'gestion' => (int) $gestion,
+                            'subjects' => $items,
+                            'approved' => $items->filter(fn ($r) => str_starts_with($r['observation'], 'Aprobado'))->count(),
+                            'failed' => $items->filter(fn ($r) => $r['observation'] === 'Reprobado')->count(),
+                        ];
+                    })
+                    ->values();
 
                 $careersData[] = [
                     'id' => $career->id,
@@ -106,6 +191,7 @@ class StudentPensumController extends Controller
                     'type' => $type,
                     'total_subjects' => $subjectsCount,
                     'levels' => $grouped,
+                    'tracking' => $tracking,
                 ];
             }
 
