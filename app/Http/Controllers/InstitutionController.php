@@ -21,6 +21,10 @@ class InstitutionController extends Controller
                 'cellphone' => $i->cellphone ?? '',
                 'email' => $i->email ?? '',
                 'rm' => $i->rm ?? '',
+                'facebook' => $i->facebook ?? '',
+                'tiktok' => $i->tiktok ?? '',
+                'whatsapp' => $i->whatsapp ?? '',
+                'instagram' => $i->instagram ?? '',
             ]);
         } catch (Exception $e) {
             return response()->json([
@@ -28,6 +32,10 @@ class InstitutionController extends Controller
                 'cellphone' => '',
                 'email' => '',
                 'rm' => '',
+                'facebook' => '',
+                'tiktok' => '',
+                'whatsapp' => '',
+                'instagram' => '',
             ]);
         }
     }
@@ -47,6 +55,10 @@ class InstitutionController extends Controller
                 'cellphone' => 'required|string|digits:8',
                 'email' => 'required|email|max:50',
                 'rm' => 'nullable|string|max:20',
+                'facebook' => 'nullable|string|max:255',
+                'tiktok' => 'nullable|string|max:255',
+                'whatsapp' => 'nullable|string|max:255',
+                'instagram' => 'nullable|string|max:255',
             ]);
 
             $institution->update($validated);

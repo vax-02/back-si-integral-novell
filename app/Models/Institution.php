@@ -12,5 +12,9 @@ class Institution extends Model
         'cellphone',
         'email',
         'rm',
+        'facebook',
+        'tiktok',
+        'whatsapp',
+        'instagram',
     ];
 }
