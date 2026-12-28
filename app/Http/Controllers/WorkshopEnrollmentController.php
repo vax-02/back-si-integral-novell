@@ -38,7 +38,22 @@ class WorkshopEnrollmentController extends Controller
             $perPage = $request->input('per_page', 10);
             $enrollments = $query->orderBy('id', 'desc')->paginate($perPage);
 
-            return response()->json($enrollments);
+            $stats = [
+                'anuladas' => WorkshopEnrollment::where('status', 'Retirado')->count(),
+                'internos' => WorkshopEnrollment::where('status', '!=', 'Retirado')
+                    ->whereHas('student.studentCareers')
+                    ->distinct('student_id')
+                    ->count('student_id'),
+                'externos' => WorkshopEnrollment::where('status', '!=', 'Retirado')
+                    ->whereDoesntHave('student.studentCareers')
+                    ->distinct('student_id')
+                    ->count('student_id'),
+            ];
+
+            $response = $enrollments->toArray();
+            $response['stats'] = $stats;
+
+            return response()->json($response);
         } catch (\Exception $e) {
             return response()->json(['message' => 'Error al obtener inscripciones', 'error' => $e->getMessage()], 500);
         }

@@ -13,12 +13,21 @@ class WorkshopController extends Controller
     {
         try {
             $perPage = $request->input('per_page', 10);
-            $workshops = Workshop::withCount('modules')->withCount('editions')->orderByDesc('id')->paginate($perPage);
+            $search = $request->input('search');
+
+            $query = Workshop::withCount('modules')->withCount('editions')->orderByDesc('id');
+
+            if ($search) {
+                $query->where('name', 'like', "%{$search}%");
+            }
+
+            $workshops = $query->paginate($perPage);
             $active = Workshop::where('status', true)->count();
+            $total = Workshop::count();
 
             return response()->json([
                 'workshops' => $workshops,
-                'total' => $workshops->total(),
+                'total' => $total,
                 'active' => $active,
             ]);
         } catch (\Exception $e) {
