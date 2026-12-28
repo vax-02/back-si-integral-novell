@@ -206,26 +206,28 @@ class ParallelController extends Controller
                 ->get()
                 ->groupBy('student_id');
 
-            $currentRegistrations = \App\Models\StudentSubject::whereIn('student_id', $studentIds)
+            $studentSubjects = \App\Models\StudentSubject::whereIn('student_id', $studentIds)
                 ->whereIn('subject_id', $subjects->pluck('id'))
-                ->where('status', 'Registrado')
                 ->get()
                 ->groupBy('student_id');
 
             $students = $studentParallels
-                ->map(function ($sp) use ($career, $subjects, $qualifications, $currentRegistrations) {
+                ->map(function ($sp) use ($career, $subjects, $qualifications, $studentSubjects) {
                     $student = $sp->student;
                     $user = $student?->user;
 
                     $studentQuals = $qualifications->get($student->id, collect())->keyBy('subject_id');
-                    $studentRegs = $currentRegistrations->get($student->id, collect())->groupBy('subject_id');
+                    $studentSubs = $studentSubjects->get($student->id, collect())->groupBy('subject_id');
 
-                    $subjectGrades = $subjects->map(function ($subject) use ($studentQuals, $studentRegs) {
+                    $subjectGrades = $subjects->map(function ($subject) use ($studentQuals, $studentSubs) {
                         $q = $studentQuals->get($subject->id);
+                        $subs = $studentSubs->get($subject->id, collect());
+                        $latestReg = $subs->where('status', 'Registrado')->sortByDesc('id')->first();
+                        $hasAnySubjectRecord = $subs->count() > 0;
+                        $isFalta = !$hasAnySubjectRecord || ($subs->contains(fn($ss) => $ss->status === 'Falta') && !$latestReg && !$subs->contains(fn($ss) => in_array($ss->status, ['Aprobado','Reprobado'])));
 
                         // Si la materia fue reinscrita (nuevo Registro) después de la calificación,
                         // la nota anterior pertenece al intento reprobado y no debe mostrarse.
-                        $latestReg = $studentRegs->get($subject->id)?->sortByDesc('id')->first();
                         $isStaleAttemptGrade = $q && $latestReg && $latestReg->created_at > $q->updated_at;
                         if ($isStaleAttemptGrade) {
                             $q = null;
@@ -239,6 +241,9 @@ class ParallelController extends Controller
                         // Nota a mostrar: si hay recuperación usarla como referencia final visible, si no la final
                         $displayGrade = $recovery !== null ? $recovery : $final;
 
+                        $isMissingRegistration = $isFalta && !$hasAnyGrade;
+                        $missingPublish = $hasAnyGrade && !$published;
+
                         return [
                             'subject_id' => $subject->id,
                             'sigla' => $subject->sigla,
@@ -248,12 +253,15 @@ class ParallelController extends Controller
                             'display_grade' => $displayGrade,
                             'published' => $published,
                             'has_grade' => $hasAnyGrade,
-                            'missing_publish' => $hasAnyGrade && !$published,
+                            'missing_publish' => $missingPublish,
+                            'is_falta' => $isMissingRegistration,
+                            'registration_status' => $latestReg ? 'Registrado' : ($subs->sortByDesc('id')->first()?->status ?? 'Falta'),
                         ];
                     })->values();
 
                     $missingPublishCount = $subjectGrades->where('missing_publish', true)->count();
-                    $missingGradeCount = $subjectGrades->where('has_grade', false)->count();
+                    $missingGradeCount = $subjectGrades->where('has_grade', false)->where('is_falta', false)->count();
+                    $faltaCount = $subjectGrades->where('is_falta', true)->count();
 
                     return [
                         'id'           => $student->id,
@@ -263,6 +271,7 @@ class ParallelController extends Controller
                         'subjects'     => $subjectGrades,
                         'missing_publish_count' => $missingPublishCount,
                         'missing_grade_count' => $missingGradeCount,
+                        'falta_count' => $faltaCount,
                         'has_pending_publish' => $missingPublishCount > 0,
                     ];
                 })
