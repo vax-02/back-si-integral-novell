@@ -72,6 +72,14 @@ class GradeController extends Controller
 
             $subject = Subject::find($subjectId);
 
+            // No mostrar estudiantes que ya aprobaron la materia
+            $approvedStudentIds = \App\Models\StudentSubject::whereIn('student_id', $studentIds)
+                ->where('subject_id', $subjectId)
+                ->where('status', 'Aprobado')
+                ->pluck('student_id')
+                ->unique();
+            $students = $students->filter(fn($s) => !$approvedStudentIds->contains($s->id))->values();
+
             $studentsData = $students->map(function ($student) use ($columns, $qualifications, $subject) {
                 $qual = $qualifications->get($student->id);
                 $grades = [];
@@ -319,47 +327,9 @@ class GradeController extends Controller
 
             Qualification::whereIn('id', $qualifications->pluck('id'))->update(['published' => true]);
 
-            // Al publicar, consolidar estado en student_subjects para ESTA gestión.
-            // Si el estudiante aprobó (nota final o recuperación), queda Aprobado y fijo.
-            foreach ($qualifications as $qual) {
-                $passed = $this->isQualificationApproved($qual);
-                $hasGrade = $qual->final_grade !== null || $qual->recovery_grade !== null;
-
-                // Usar el registro canónico (el sistema maneja 1 fila por estudiante+materia).
-                $ss = StudentSubject::where('student_id', $qual->student_id)
-                    ->where('subject_id', $qual->subject_id)
-                    ->orderByDesc('id')
-                    ->first();
-
-                if ($passed) {
-                    if ($ss) {
-                        // No degradar un aprobado ya fijo; solo completar gestión si falta.
-                        if ($ss->status !== 'Aprobado') {
-                            $ss->status = 'Aprobado';
-                        }
-                        if ($ss->gestion === null) {
-                            $ss->gestion = $year;
-                        }
-                        $ss->save();
-                    } else {
-                        StudentSubject::create([
-                            'student_id' => $qual->student_id,
-                            'subject_id' => $qual->subject_id,
-                            'status' => 'Aprobado',
-                            'gestion' => $year,
-                        ]);
-                    }
-                } elseif ($hasGrade) {
-                    // Tiene nota publicada pero no aprobada: marcar Reprobado solo si no está aprobado fijo.
-                    if ($ss && $ss->status !== 'Aprobado') {
-                        $ss->status = 'Reprobado';
-                        if ($ss->gestion === null) {
-                            $ss->gestion = $year;
-                        }
-                        $ss->save();
-                    }
-                }
-            }
+            // Importante: publicar NO cambia el estado en student_subjects.
+            // El docente puede publicar/despublicar notas parciales durante la gestión.
+            // El estado (Aprobado/Reprobado) se consolida al ejecutar "Subir de nivel".
 
             DB::commit();
             return response()->json([
@@ -399,17 +369,16 @@ class GradeController extends Controller
                 return response()->json(['error' => 'No hay calificaciones para despublicar en la gestión ' . $year . '.'], 422);
             }
 
-            // Bloqueo: si la materia ya quedó aprobada/fija, no se puede despublicar.
-            // Solo afecta a la gestión actual (la consulta ya filtra por gestión).
+            // Bloqueo solo si la materia ya fue consolidada como Aprobada por "Subir de nivel".
+            // Publicar/despublicar durante la gestión está permitido (notas parciales).
             $locked = [];
             foreach ($qualifications as $qual) {
-                $passed = $this->isQualificationApproved($qual);
                 $ssApproved = StudentSubject::where('student_id', $qual->student_id)
                     ->where('subject_id', $qual->subject_id)
                     ->where('status', 'Aprobado')
                     ->exists();
 
-                if ($passed || $ssApproved) {
+                if ($ssApproved) {
                     $locked[] = $qual->student_id;
                 }
             }
@@ -417,7 +386,7 @@ class GradeController extends Controller
             if (!empty($locked)) {
                 $locked = array_values(array_unique($locked));
                 return response()->json([
-                    'error' => 'No se puede despublicar: hay estudiantes con la materia aprobada en la gestión ' . $year . '. La aprobación quedó fija.',
+                    'error' => 'No se puede despublicar: hay estudiantes con la materia aprobada (consolidada en subir de nivel).',
                     'locked_student_ids' => $locked,
                 ], 409);
             }
