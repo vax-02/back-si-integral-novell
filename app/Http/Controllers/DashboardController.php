@@ -529,6 +529,117 @@ class DashboardController extends Controller
 
             $fullParallels = $busiestParallels->filter(fn($p) => $p['occupancy'] >= 100)->count();
 
+            // Estudiantes con materias registradas (no aprobadas) que les falta paralelo para el nivel de esas materias
+            $candidateStudents = Student::whereHas('user', function ($q) {
+                    $q->where('status', 1);
+                })
+                ->when($careerId, function ($q) use ($careerId) {
+                    $q->whereHas('studentCareers', function ($qc) use ($careerId) {
+                        $qc->where('career_id', $careerId)->where('status', 'Activo');
+                    });
+                })
+                ->whereHas('studentSubjects', function ($q) use ($gestion, $careerId) {
+                    $q->where('student_subjects.status', 'Registrado')
+                      ->where(function ($q2) use ($gestion) {
+                          $q2->where('student_subjects.gestion', $gestion)
+                             ->orWhereNull('student_subjects.gestion');
+                      });
+                    if ($careerId) {
+                        $q->whereHas('subject', fn($s) => $s->where('career_id', $careerId));
+                    }
+                })
+                ->with([
+                    'user:id,name,first_lastname,second_lastname',
+                    'studentCareers' => function ($q) use ($careerId) {
+                        $q->when($careerId, fn($qq) => $qq->where('career_id', $careerId))
+                          ->with('career:id,name');
+                    },
+                    'parallels' => function ($q) {
+                        $q->where('student_parallels.status', true)
+                          ->with(['parallel:id,paralelo,turno,course_id', 'parallel.course:id,name,level,career_id']);
+                    },
+                    'studentSubjects' => function ($q) use ($gestion, $careerId) {
+                        $q->where('student_subjects.status', 'Registrado')
+                          ->where(function ($q2) use ($gestion) {
+                              $q2->where('student_subjects.gestion', $gestion)
+                                 ->orWhereNull('student_subjects.gestion');
+                          })
+                          ->with(['subject:id,name,level,career_id', 'subject.career:id,name']);
+                        if ($careerId) {
+                            $q->whereHas('subject', fn($s) => $s->where('career_id', $careerId));
+                        }
+                    },
+                ])
+                ->get();
+
+            $studentsWithoutParallel = $candidateStudents
+                ->map(function ($student) use ($careerId) {
+                    $user = $student->user;
+                    $name = $user
+                        ? trim(($user->name ?? '') . ' ' . ($user->first_lastname ?? '') . ' ' . ($user->second_lastname ?? ''))
+                        : '—';
+
+                    $subjects = $student->studentSubjects
+                        ->filter(fn($ss) => $ss->subject && (!$careerId || (int)$ss->subject->career_id === (int)$careerId));
+
+                    if ($subjects->isEmpty()) return null;
+
+                    $activeParallels = $student->parallels
+                        ->filter(fn($sp) => $sp->parallel && $sp->parallel->course)
+                        ->map(fn($sp) => $sp->parallel);
+
+                    // Agrupar por carrera de materia
+                    $rows = [];
+                    $byCareer = $subjects->groupBy(fn($ss) => (int)$ss->subject->career_id);
+                    foreach ($byCareer as $subjectCareerId => $careerSubjects) {
+                        $subjectCareer = $careerSubjects->first()?->subject?->career;
+                        $levels = $careerSubjects
+                            ->pluck('subject.level')
+                            ->filter(fn($l) => $l !== null && $l !== '')
+                            ->map(fn($l) => (int)$l)
+                            ->unique()
+                            ->sort()
+                            ->values();
+
+                        $careerParallels = $activeParallels->filter(fn($p) => (int)$p->course->career_id === (int)$subjectCareerId);
+                        $parallelLevels = $careerParallels
+                            ->map(fn($p) => (int)$p->course->level)
+                            ->unique()
+                            ->sort()
+                            ->values();
+
+                        $missingLevels = $levels->filter(fn($lvl) => !$parallelLevels->contains((int)$lvl))->values();
+                        if ($missingLevels->isEmpty()) continue;
+
+                        $rows[] = [
+                            'student_id' => $student->id,
+                            'student' => $name !== '' ? $name : '—',
+                            'career_id' => (int)$subjectCareerId,
+                            'career' => $subjectCareer?->name ?? '—',
+                            'levels' => $levels,
+                            'levels_text' => $levels->isEmpty() ? '—' : $levels->implode(', '),
+                            'missing_levels' => $missingLevels,
+                            'missing_levels_text' => $missingLevels->implode(', '),
+                            'subjects_count' => $careerSubjects->count(),
+                            'status' => 'REGISTRADA',
+                            'current_parallel' => $careerParallels->isEmpty()
+                                ? null
+                                : $careerParallels->map(function ($p) {
+                                    $course = $p->course?->name ?? 'Curso';
+                                    $turno = $p->turno ? ' · ' . $p->turno : '';
+                                    return $course . ' ' . $p->paralelo . $turno . ' (Nivel ' . ($p->course?->level ?? '—') . ')';
+                                })->implode(' | '),
+                        ];
+                    }
+                    return empty($rows) ? null : $rows;
+                })
+                ->filter()
+                ->flatten(1)
+                ->values();
+
+            $studentsWithoutParallelTotal = $studentsWithoutParallel->count();
+            $studentsWithoutParallel = $studentsWithoutParallel->take(30)->values();
+
             $alerts = [
                 [
                     'level' => $unassignedStudents > 0 ? 'warning' : 'ok',
@@ -618,6 +729,10 @@ class DashboardController extends Controller
                 'subject_failure'     => $subjectFailure,
                 'recent_pay_activity' => $recentPayActivity,
                 'busiest_parallels'   => $busiestParallels,
+                'students_without_parallel' => [
+                    'total' => $studentsWithoutParallelTotal,
+                    'items' => $studentsWithoutParallel,
+                ],
                 'alerts'              => $alerts,
             ]);
         } catch (Exception $e) {

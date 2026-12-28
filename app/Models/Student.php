@@ -39,4 +39,9 @@ class Student extends Model
     {
         return $this->hasMany(Qualification::class);
     }
+
+    public function studentSubjects()
+    {
+        return $this->hasMany(StudentSubject::class);
+    }
 }
